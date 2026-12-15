@@ -606,21 +606,26 @@ DWORD WINAPI FormatMessageW(DWORD flags, LPCVOID source, DWORD id, DWORD lang, L
                 fmt_astr(&o, (const char *)argv[idx], 0, 0, -1);
             else
             {
-                /* Re-dispatch through a tiny va_list-free formatter. */
+                /* Re-dispatch through a tiny va_list-free formatter: flags "-" and "0" and a
+                 * width ("%1!9u!", "%1!04x!") are honoured, as by Windows' printf-style inserts. */
                 WCHAR t = spec[wcslen(spec) - 1];
+                const WCHAR *f = spec + 1;
+                int left = 0, zero = 0, width = 0;
+                for (; *f == '-' || *f == '0'; f++) { if (*f == '-') left = 1; else zero = 1; }
+                for (; *f >= '0' && *f <= '9'; f++) width = width * 10 + (*f - '0');
                 if (t == 's')
-                    fmt_wstr(&o, (const WCHAR *)argv[idx], 0, 0, -1);
+                    fmt_wstr(&o, (const WCHAR *)argv[idx], left, width, -1);
                 else if (t == 'S')
-                    fmt_astr(&o, (const char *)argv[idx], 0, 0, -1);
+                    fmt_astr(&o, (const char *)argv[idx], left, width, -1);
                 else if (t == 'd' || t == 'i')
                     fmt_number(&o, (int)argv[idx] < 0 ? 0u - (unsigned)argv[idx] : (unsigned)argv[idx],
-                               (int)argv[idx] < 0, 10, 0, 0, 0, 0, 0, 0, 0, -1);
+                               (int)argv[idx] < 0, 10, 0, left, 0, 0, zero, 0, width, -1);
                 else if (t == 'x' || t == 'X')
-                    fmt_number(&o, argv[idx], 0, 16, t == 'X', 0, 0, 0, 0, 0, 0, -1);
+                    fmt_number(&o, argv[idx], 0, 16, t == 'X', left, 0, 0, zero, 0, width, -1);
                 else if (t == 'c')
                     put(&o, (WCHAR)argv[idx]);
                 else
-                    fmt_number(&o, argv[idx], 0, 10, 0, 0, 0, 0, 0, 0, 0, -1);
+                    fmt_number(&o, argv[idx], 0, 10, 0, left, 0, 0, zero, 0, width, -1);
             }
             for (size_t k = 0; k < o.len && k < ARRAY_SIZE(tmp) - 1; k++) EMIT(tmp[k]);
             continue;

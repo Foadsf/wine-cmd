@@ -720,8 +720,11 @@ HANDLE WINAPI FindFirstFileW(LPCWSTR spec, LPWIN32_FIND_DATAW data)
         free(uname); free(fullu); free(wfull); free(real);
         if (!ok && !virt)
         {
+            /* As on Windows: ERROR_PATH_NOT_FOUND when the directory itself is missing */
+            struct stat dst;
+            DWORD err = (!stat(udir, &dst) && S_ISDIR(dst.st_mode)) ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND;
             free(udir); free(pattern); free(fs);
-            SetLastError(ERROR_FILE_NOT_FOUND);
+            SetLastError(err);
             return INVALID_HANDLE_VALUE;
         }
         fs->single = 1;

@@ -1,0 +1,69 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: return Windows' exit codes from /c and EXIT
+
+cmd /c returns the result of the last command run, as Windows does, not
+ERRORLEVEL: "cmd /c exit 1 & echo x" returns 0, and a label line does not
+count as a command. EXIT and EXIT /B without a number keep ERRORLEVEL
+instead of resetting it to 0, so "exit /b" passes a failure up to the
+caller. A batch file ended by a bare EXIT /B still makes
+"cmd /c file" return 0, as on Windows.
+---
+diff --git a/programs/cmd/batch.c b/programs/cmd/batch.c
+--- a/programs/cmd/batch.c
++++ b/programs/cmd/batch.c
+@@ -39,7 +39,10 @@
+         case RPL_SUCCESS:
+             if (node)
+             {
+-                return_code = node_execute(node);
++                RETURN_CODE node_rc = node_execute(node);
++                /* A label is not a command: it keeps the last command's result, as on Windows */
++                if (node->op != CMD_SINGLE || node->command[0] != L':')
++                    return_code = node_rc;
+                 node_dispose_tree(node);
+             }
+             break;
+diff --git a/programs/cmd/builtins.c b/programs/cmd/builtins.c
+--- a/programs/cmd/builtins.c
++++ b/programs/cmd/builtins.c
+@@ -3870,12 +3870,19 @@
+  *
+  */
+ 
++/* Set when a batch file last ended with EXIT /B and no exit code: as on Windows, ERRORLEVEL
++ * is kept, but "cmd /c file" then returns 0. */
++BOOL WCMD_exit_b_without_code = FALSE;
++
+ RETURN_CODE WCMD_exit(void)
+ {
+-    int rc = wcstol(param1, NULL, 10); /* Note: wcstol of empty parameter is 0 */
++    /* Without a number, EXIT and EXIT /B keep the current ERRORLEVEL, as on Windows */
++    BOOL has_code = *WCMD_skip_leading_spaces(param1) != L'\0';
++    int rc = has_code ? wcstol(param1, NULL, 10) : errorlevel;
+ 
+     if (context && lstrcmpiW(quals, L"/B") == 0)
+     {
++        WCMD_exit_b_without_code = !has_code && context->batch_file;
+         errorlevel = rc;
+         context->file_position.QuadPart = WCMD_FILE_POSITION_EOF;
+         return RETURN_CODE_ABORTED;
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -5149,11 +5149,14 @@
+ 
+     if (parameters.opt_c)
+     {
++        extern BOOL WCMD_exit_b_without_code;
+         RETURN_CODE return_code = WCMD_call_batch(NULL, parameters.initial_command);
+         if (return_code == RETURN_CODE_GOTO) return NO_ERROR;
+-        if (return_code != RETURN_CODE_ABORTED && return_code != RETURN_CODE_EXITED && return_code != NO_ERROR)
++        /* Windows returns the result of the last command run, not ERRORLEVEL: "cmd /c exit 1 & echo"
++         * returns 0. Only EXIT /B returns ERRORLEVEL, and from a batch file only when given a number. */
++        if (return_code != RETURN_CODE_ABORTED && return_code != RETURN_CODE_EXITED)
+             return return_code;
+-        return errorlevel;
++        return WCMD_exit_b_without_code ? NO_ERROR : errorlevel;
+     }
+ 
+     GetStartupInfoW(&startupInfo);

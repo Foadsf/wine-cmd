@@ -1,0 +1,405 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: use Windows' wording for messages and report failures Windows reports
+
+English texts as Windows prints them (not recognized, syntax, GOTO, CALL, ECHO
+and VERIFY state, SET /A errors, COPY). Missing commands are named by their
+first word. System errors are not followed by a blank line. CD prints the
+errors it formatted and dropped; REN and MOVE report a missing source; MD
+reports an existing directory; DEL reports "Could Not Find" and succeeds; DIR
+says "File Not Found"; a missing drive and an unbalanced SET /A parenthesis
+are reported. SET /A returns Windows' error codes.
+---
+diff --git a/programs/cmd/batch.c b/programs/cmd/batch.c
+--- a/programs/cmd/batch.c
++++ b/programs/cmd/batch.c
+@@ -849,7 +849,7 @@
+     }
+     else
+     {
+-        WCMD_output_asis_stderr(WCMD_LoadMessage(WCMD_CALLINSCRIPT));
++        WCMD_output_stderr(WCMD_LoadMessage(WCMD_CALLINSCRIPT));
+         return_code = ERROR_INVALID_FUNCTION;
+     }
+     return return_code;
+@@ -1060,7 +1060,7 @@
+     ret = WCMD_find_label(h, label, &context->file_position);
+     CloseHandle(h);
+     if (ret) return RETURN_CODE_GOTO;
+-    WCMD_output_stderr(WCMD_LoadMessage(WCMD_NOTARGET));
++    WCMD_output_stderr(WCMD_LoadMessage(WCMD_NOTARGET), label);
+     context->file_position.QuadPart = WCMD_FILE_POSITION_EOF;
+     return ERROR_INVALID_FUNCTION;
+ }
+diff --git a/programs/cmd/builtins.c b/programs/cmd/builtins.c
+--- a/programs/cmd/builtins.c
++++ b/programs/cmd/builtins.c
+@@ -1067,8 +1067,6 @@
+                      thiscopy->binarycopy, destination->binarycopy, overwrite, prompt);
+ 
+           if (!anyconcats && issamefile) {
+-            WCMD_output_asis(srcpath);
+-            WCMD_output_asis(L"\r\n");
+             WCMD_output_stderr(WCMD_LoadMessage(WCMD_NOCOPYTOSELF));
+             return_code = ERROR_INVALID_FUNCTION;
+             want_numcopied = TRUE;
+@@ -1271,7 +1269,10 @@
+     {
+         if (!create_full_path(iterator->unquoted_argument))
+         {
+-            WCMD_print_error();
++            if (GetLastError() == ERROR_ALREADY_EXISTS)
++                WCMD_output_stderr(L"A subdirectory or file %1 already exists.\n", iterator->unquoted_argument);
++            else
++                WCMD_print_error();
+             return_code = ERROR_INVALID_FUNCTION;
+         }
+     }
+@@ -1558,6 +1559,28 @@
+         if (iterator->is_an_option) continue; /* skip options */
+ 
+         argsProcessed = TRUE;
++        /* As on Windows: no matching file is reported but is not an error, a missing directory is */
++        if (!wcsstr(quals, L"/S"))
++        {
++            WIN32_FIND_DATAW fd;
++            HANDLE hff = FindFirstFileW(iterator->unquoted_argument, &fd);
++            if (hff != INVALID_HANDLE_VALUE)
++                FindClose(hff);
++            else if (GetLastError() == ERROR_FILE_NOT_FOUND)
++            {
++                WCHAR full[MAX_PATH];
++                if (!GetFullPathNameW(iterator->unquoted_argument, ARRAY_SIZE(full), full, NULL))
++                    lstrcpyW(full, iterator->unquoted_argument);
++                WCMD_output_stderr(L"Could Not Find %1\n", full);
++                continue;
++            }
++            else if (GetLastError() == ERROR_PATH_NOT_FOUND)
++            {
++                WCMD_print_error();
++                errorlevel = ERROR_INVALID_FUNCTION;
++                continue;
++            }
++        }
+         if (!WCMD_delete_one(iterator->unquoted_argument))
+             errorlevel = ERROR_INVALID_FUNCTION;
+     }
+@@ -1595,7 +1618,7 @@
+              *WCMD_skip_leading_spaces(trimmed + 3) == L'\0' && !skipped)
+         echo_mode = FALSE;
+     else if (!trimmed[0] && !skipped)
+-        WCMD_output(WCMD_LoadMessage(WCMD_ECHOPROMPT), echo_mode ? L"ON" : L"OFF");
++        WCMD_output(WCMD_LoadMessage(WCMD_ECHOPROMPT), echo_mode ? L"on" : L"off");
+     else
+     {
+         WCMD_output_asis(args);
+@@ -1918,7 +1941,10 @@
+ 
+   hff = FindFirstFileW(input, &fd);
+   if (hff == INVALID_HANDLE_VALUE)
++  {
++    WCMD_print_error(); /* Windows says why, Wine said nothing */
+     return errorlevel = ERROR_INVALID_FUNCTION;
++  }
+ 
+   errorlevel = NO_ERROR;
+   do {
+@@ -2156,7 +2182,10 @@
+ 
+   hff = FindFirstFileW(input, &fd);
+   if (hff == INVALID_HANDLE_VALUE)
++  {
++    WCMD_print_error(); /* Windows says why, Wine said nothing */
+     return errorlevel = ERROR_INVALID_FUNCTION;
++  }
+ 
+  errorlevel = NO_ERROR;
+  do {
+@@ -2423,7 +2452,7 @@
+             }
+             else
+             {
+-                WCMD_format_string(WCMD_LoadMessage(WCMD_NO_DRIVE));
++                WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_DRIVE));
+                 return_code = ERROR_INVALID_FUNCTION;
+             }
+         }
+@@ -2431,7 +2460,7 @@
+         {
+             return_code = set_current_directory(iterator->unquoted_argument, change_drive);
+             if (return_code != NO_ERROR)
+-                WCMD_format_string(WCMD_LoadMessage(WCMD_INVALID_DIRECTORY), iterator->unquoted_argument);
++                WCMD_output_stderr(WCMD_LoadMessage(WCMD_INVALID_DIRECTORY), iterator->unquoted_argument);
+         }
+         return errorlevel = return_code;
+     }
+@@ -2439,7 +2468,7 @@
+     /* no args passed, CD without args */
+     if (change_drive)
+     {
+-        WCMD_format_string(WCMD_LoadMessage(WCMD_SYNTAXERR));
++        WCMD_output_stderr(WCMD_LoadMessage(WCMD_SYNTAXERR));
+         return_code = ERROR_INVALID_FUNCTION;
+     }
+     else
+@@ -2451,7 +2480,7 @@
+         }
+         else
+         {
+-            WCMD_format_string(WCMD_LoadMessage(WCMD_NO_CURRENT_DIRECTORY));
++            WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_CURRENT_DIRECTORY));
+             return_code = ERROR_INVALID_FUNCTION;
+         }
+     }
+@@ -3040,6 +3069,12 @@
+     lastwasnumber = treatasnumber;
+   }
+ 
++  /* End of the expression inside an open bracket: "(1" */
++  if (depth > 0) {
++    rc = WCMD_BADPAREN;
++    goto exprerrorreturn;
++  }
++
+ exprreturn:
+   *expr = pos;
+ 
+@@ -3161,7 +3196,15 @@
+     /* If parsing failed, issue the error message */
+     if (rc > 0) {
+       WCMD_output_stderr(WCMD_LoadMessage(rc));
+-      return_code = ERROR_INVALID_FUNCTION;
++      /* The codes Windows' SET /A returns, and sets ERRORLEVEL to, for each error */
++      switch (rc) {
++      case WCMD_BADPAREN:     return_code = 0x400023CC; break;
++      case WCMD_NOOPERAND:    return_code = 0x400023CD; break;
++      case WCMD_NOOPERATOR:   return_code = 0x400023CE; break;
++      case WCMD_BADHEXOCT:    return_code = 0x400023CF; break;
++      case WCMD_DIVIDEBYZERO: return_code = 0x400023D1; break;
++      default:                return_code = ERROR_INVALID_FUNCTION;
++      }
+     }
+     /* If we have no context (interactive or cmd.exe /c) print the final result */
+     else if (!WCMD_is_in_context(NULL)) {
+@@ -3529,7 +3572,9 @@
+             {
+                 DWORD last_error = GetLastError();
+                 WCMD_print_error();
+-                WCMD_output_stderr(WCMD_LoadMessage(WCMD_READFAIL), iterator->unquoted_argument);
++                /* Windows names the file only when TYPE was given several */
++                if (count > 1)
++                    WCMD_output_stderr(L"Error occurred while processing: %1.\n", iterator->unquoted_argument);
+ 
+                 /* Invalid directory path; Return immediately */
+                 if (last_error == ERROR_PATH_NOT_FOUND) break;
+@@ -3606,7 +3651,8 @@
+ 
+                 return_code = ERROR_INVALID_FUNCTION;
+                 WCMD_print_error();
+-                WCMD_output_stderr(WCMD_LoadMessage(WCMD_READFAIL), iterator->unquoted_argument);
++                if (count > 1)
++                    WCMD_output_stderr(L"Error occurred while processing: %1.\n", iterator->unquoted_argument);
+ 
+                 /* Invalid directory path; Return immediately */
+                 if (last_error == ERROR_PATH_NOT_FOUND) break;
+@@ -3729,7 +3775,7 @@
+     RETURN_CODE return_code = NO_ERROR;
+ 
+     if (!param1[0])
+-        WCMD_output(WCMD_LoadMessage(WCMD_VERIFYPROMPT), verify_mode ? L"ON" : L"OFF");
++        WCMD_output(WCMD_LoadMessage(WCMD_VERIFYPROMPT), verify_mode ? L"on" : L"off");
+     else if (lstrcmpiW(param1, L"ON") == 0)
+         verify_mode = TRUE;
+     else if (lstrcmpiW(param1, L"OFF") == 0)
+@@ -4258,6 +4304,11 @@
+     if (GetEnvironmentVariableW(envvar, dir, ARRAY_SIZE(dir)) == 0)
+         wcscpy(dir, envvar + 1);
+     WINE_TRACE("Got directory for %lc: as %s\n", drive, wine_dbgstr_w(dir));
++    if (!(GetLogicalDrives() & (1u << (towupper(drive) - L'A'))))
++    {
++        WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_DRIVE));
++        return errorlevel = ERROR_INVALID_FUNCTION;
++    }
+     if (!SetCurrentDirectoryW(dir))
+     {
+         WCMD_print_error();
+diff --git a/programs/cmd/cmd.rc b/programs/cmd/cmd.rc
+--- a/programs/cmd/cmd.rc
++++ b/programs/cmd/cmd.rc
+@@ -367,48 +367,48 @@
+   WCMD_MORESTR, "More..."
+   WCMD_TRUNCATEDLINE, "Line in Batch processing possibly truncated. Using:\n"
+   WCMD_NYI, "Not Yet Implemented\n\n"
+-  WCMD_NOARG, "Argument missing\n"
+-  WCMD_SYNTAXERR, "Syntax error\n"
++  WCMD_NOARG, "The syntax of the command is incorrect.\n"
++  WCMD_SYNTAXERR, "The syntax of the command is incorrect.\n"
+   WCMD_FILENOTFOUND, "%1: File Not Found\n"
+   WCMD_NOCMDHELP, "No help available for %1\n"
+-  WCMD_NOTARGET, "Target to GOTO not found\n"
++  WCMD_NOTARGET, "The system cannot find the batch label specified - %1\n"
+   WCMD_CURRENTDATE, "Current Date is %1\n"
+   WCMD_CURRENTTIME, "Current Time is %1\n"
+   WCMD_NEWDATE, "Enter new date: "
+   WCMD_NEWTIME, "Enter new time: "
+   WCMD_MISSINGENV, "Environment variable %1 not defined\n"
+-  WCMD_READFAIL, "Failed to open '%1'\n"
+-  WCMD_CALLINSCRIPT, "Cannot call batch label outside of a batch script\n"
++  WCMD_READFAIL, "The system cannot find the file %1.\n"
++  WCMD_CALLINSCRIPT, "Invalid attempt to call batch label outside of batch script.\n"
+   WCMD_ALL, "#msgctxt#All key#A"
+   WCMD_DELPROMPT, "Delete %1?"
+-  WCMD_ECHOPROMPT, "Echo is %1\n"
+-  WCMD_VERIFYPROMPT, "Verify is %1\n"
+-  WCMD_VERIFYERR, "Verify must be ON or OFF\n"
++  WCMD_ECHOPROMPT, "ECHO is %1.\n"
++  WCMD_VERIFYPROMPT, "VERIFY is %1.\n"
++  WCMD_VERIFYERR, "An incorrect parameter was\nentered for the command.\n"
+   WCMD_ARGERR, "Parameter error\n"
+-  WCMD_VOLUMESERIALNO, "Volume Serial Number is %1!04x!-%2!04x!\n\n"
++  WCMD_VOLUMESERIALNO, " Volume Serial Number is %1!04X!-%2!04X!\n"
+   WCMD_VOLUMEPROMPT, "Volume label (11 characters, <Enter> for none)?"
+-  WCMD_ANYKEY,"Press any key to continue... "
++  WCMD_ANYKEY,"Press any key to continue . . . "
+   WCMD_CONSTITLE,"Wine Command Prompt"
+   WCMD_VERSION,"Microsoft Windows %1!S!\n"
+   WCMD_MOREPROMPT, "More? "
+   WCMD_LINETOOLONG, "The input line is too long.\n"
+-  WCMD_VOLUMELABEL, "Volume in drive %1!c! is %2\n"
+-  WCMD_VOLUMENOLABEL, "Volume in drive %1!c! has no label.\n"
++  WCMD_VOLUMELABEL, " Volume in drive %1!c! is %2\n"
++  WCMD_VOLUMENOLABEL, " Volume in drive %1!c! has no label.\n"
+   WCMD_YESNO, " (Yes|No)"
+   WCMD_YESNOALL, " (Yes|No|All)"
+-  WCMD_NO_COMMAND_FOUND, "Can't recognize '%1' as an internal or external command, or batch script.\n"
+-  WCMD_DIVIDEBYZERO, "Division by zero error.\n"
+-  WCMD_NOOPERAND, "Expected an operand.\n"
+-  WCMD_NOOPERATOR, "Expected an operator.\n"
+-  WCMD_BADPAREN, "Mismatch in parentheses.\n"
+-  WCMD_BADHEXOCT, "Badly formed number - must be one of decimal (12),\n hexadecimal (0x34) or octal (056).\n"
++  WCMD_NO_COMMAND_FOUND, "'%1' is not recognized as an internal or external command,\noperable program or batch file.\n"
++  WCMD_DIVIDEBYZERO, "Divide by zero error.\n"
++  WCMD_NOOPERAND, "Missing operand.\n"
++  WCMD_NOOPERATOR, "Missing operator.\n"
++  WCMD_BADPAREN, "Unbalanced parenthesis.\n"
++  WCMD_BADHEXOCT, "Invalid number.  Numeric constants are either decimal (17),\nhexadecimal (0x11), or octal (021).\n"
+   WCMD_FILENAMETOOLONG, "File name is too long.\n"
+   WCMD_BADTOKEN, "Syntax error: unexpected %1\n"
+   WCMD_ENDOFLINE, "End of line"
+   WCMD_ENDOFFILE, "End of file"
+-  WCMD_NUMCOPIED, "%t%1!u! file(s) copied\n"
+-  WCMD_NOCOPYTOSELF, "File cannot be copied onto itself.\n"
+-  WCMD_INVALID_DIRECTORY, "Path %1 isn't a valid directory.\n"
++  WCMD_NUMCOPIED, "%1!9u! file(s) copied.\n"
++  WCMD_NOCOPYTOSELF, "The file cannot be copied onto itself.\n"
++  WCMD_INVALID_DIRECTORY, "The system cannot find the path specified.\n"
+   WCMD_NO_CURRENT_DIRECTORY, "Can't resolve current directory.\n"
+-  WCMD_NO_DRIVE, "The specified drive doesn't exist.\n"
++  WCMD_NO_DRIVE, "The system cannot find the drive specified.\n"
+ }
+diff --git a/programs/cmd/directory.c b/programs/cmd/directory.c
+--- a/programs/cmd/directory.c
++++ b/programs/cmd/directory.c
+@@ -356,7 +356,7 @@
+     if (!bare) {
+        if (level != 0 && (entry_count > 0)) return_code = WCMD_output_asis(L"\r\n");
+        if (!recurse || ((entry_count > 0) && done_header==FALSE)) {
+-           WCMD_output (L"Directory of %1\n\n", real_path);
++           WCMD_output (L" Directory of %1\n\n", real_path);
+            done_header = TRUE;
+        }
+     }
+@@ -588,8 +588,7 @@
+   /* Handle case where everything is filtered out */
+   if ((file_total + dir_total == 0) && (level == 0)) {
+     return_code = ERROR_FILE_NOT_FOUND;
+-    SetLastError (return_code);
+-    WCMD_print_error ();
++    WCMD_output_stderr(L"File Not Found\n"); /* Windows' wording, not the system message */
+   }
+ 
+   *outputparms = parms;
+@@ -1015,6 +1014,7 @@
+            return_code = ERROR_INVALID_PARAMETER;
+            goto exit;
+          }
++         WCMD_output_asis(L"\r\n"); /* VOL prints no blank line, DIR does */
+       }
+     } else {
+       if (!bare) WCMD_output_asis (L"\n\n");
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -787,8 +787,10 @@
+     }
+ 
+     WCMD_output_unbuffered(lpMsgBuf, -1, GetStdHandle(STD_ERROR_HANDLE));
++    /* System messages already end with a line break: Windows prints no blank line after them */
++    if (!status || ((WCHAR *)lpMsgBuf)[status - 1] != L'\n')
++        WCMD_output_unbuffered(L"\r\n", 2, GetStdHandle(STD_ERROR_HANDLE));
+     LocalFree(lpMsgBuf);
+-    WCMD_output_unbuffered(L"\r\n", 2, GetStdHandle(STD_ERROR_HANDLE));
+ }
+ 
+ /******************************************************************************
+@@ -2543,6 +2545,25 @@
+  *       try to run it as an internal command. 'retrycall' represents whether
+  *       we are attempting this retry.
+  */
++/* "'x' is not recognized..." names the first word only, as Windows does: quotes kept,
++ * ended by a space, tab, comma, semicolon, equal sign or opening bracket outside quotes. */
++static void output_command_not_found(const WCHAR *command)
++{
++    WCHAR name[MAXSTRING];
++    BOOL in_quotes = FALSE;
++    size_t len = 0;
++
++    while (*command == L' ' || *command == L'\t' || *command == L'@') command++;
++    while (*command && len < ARRAY_SIZE(name) - 1)
++    {
++        if (*command == L'"') in_quotes = !in_quotes;
++        else if (!in_quotes && wcschr(L" \t,;=(", *command)) break;
++        name[len++] = *command++;
++    }
++    name[len] = L'\0';
++    WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_COMMAND_FOUND), name);
++}
++
+ static RETURN_CODE execute_single_command(const WCHAR *command)
+ {
+     struct search_command sc;
+@@ -2562,7 +2583,7 @@
+     if (return_code != NO_ERROR && sc.cmd_index == WCMD_EXIT + 1)
+     {
+         /* Not found anywhere - give up */
+-        WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_COMMAND_FOUND), cmd);
++        output_command_not_found(cmd);
+ 
+         /* If a command fails to launch, it sets errorlevel 9009 - which
+          * does not seem to have any associated constant definition
+@@ -2631,7 +2652,7 @@
+       return errorlevel = WCMD_run_builtin_command(sc.cmd_index, command);
+ 
+   /* Not found anywhere - give up */
+-  WCMD_output_stderr(WCMD_LoadMessage(WCMD_NO_COMMAND_FOUND), command);
++  output_command_not_found(command);
+ 
+   /* If a command fails to launch, it sets errorlevel 9009 - which
+    * does not seem to have any associated constant definition
+@@ -3205,7 +3226,7 @@
+     if (builder->opened_parenthesis)
+     {
+         TRACE("Brackets do not match, error out without executing.\n");
+-        WCMD_output_stderr(WCMD_LoadMessage(WCMD_BADPAREN));
++        /* Windows prints nothing here; WCMD_BADPAREN is SET /A's "Unbalanced parenthesis." */
+     }
+     else
+     {
+@@ -4486,7 +4507,7 @@
+             }
+             else
+             {
+-                WCMD_print_error();
++                /* Windows: "The system cannot find the file x." alone */
+                 WCMD_output_stderr(WCMD_LoadMessage(WCMD_READFAIL), iterator.unquoted_argument);
+                 return_code = errorlevel = ERROR_INVALID_FUNCTION; /* FOR loop aborts at first failure here */
+             }

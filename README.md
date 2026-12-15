@@ -106,13 +106,20 @@ On Windows you can also check the binary against Windows' own cmd: `scripts/comp
 python scripts\compare-cmd.py C:\Windows\System32\cmd.exe build\cmd.exe tests\compare\*.cmd
 ```
 
-On Windows 11 (build 26300), 8 of the 11 scripts in `tests/compare` give identical output. The other three differ where Wine's cmd itself differs from Windows:
+Patches 0005 to 0007 make Wine's cmd behave like Windows' where Wine differs:
 
-- the wording of TYPE's error and of VERIFY;
-- the spacing of a bracketed block that is piped;
-- a batch file's exit code: Wine returns ERRORLEVEL, Windows returns the last command's result.
+- `cmd /c` returns the last command's result, not ERRORLEVEL;
+- `exit` and `exit /b` without a number keep ERRORLEVEL;
+- a line such as `@a & b` echoes nothing;
+- error messages use Windows' English wording;
+- CD, REN, MOVE and DEL report the failures that Windows reports.
 
-With Wine's own test files, every remaining stdout difference is one that Wine already marks `todo_wine`, or one where Windows 11 itself differs from Wine's recorded Windows output. Error messages use Wine's wording.
+On Windows 11 (build 26300), with these patches:
+
+- 11 of the 12 scripts in `tests/compare` give identical output, including the exit codes in `12-exit-codes.cmd`. The exception is one extra space when a bracketed block is piped.
+- Wine's `test_cmdline.cmd` gives identical output.
+
+What still differs in Wine's other test files are commands Wine implements differently, such as BREAK, MKLINK's help text, and the ASSOC and FTYPE messages. On Linux and macOS a process exit code keeps only its low 8 bits, so SET /A's error codes (0x400023CC and up) are correct in ERRORLEVEL but truncated as an exit status.
 
 ## How it works
 
