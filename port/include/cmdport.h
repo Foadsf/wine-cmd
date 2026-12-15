@@ -13,6 +13,8 @@
 #ifndef CMDPORT_H
 #define CMDPORT_H
 
+#include "cmdport_cpu.h"
+
 #define LoadStringW cmdport_LoadStringW
 
 #ifdef _WIN32

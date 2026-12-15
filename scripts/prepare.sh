@@ -54,4 +54,9 @@ for a in $applets; do
 done
 git -C "$up" rev-parse HEAD > "$out/UPSTREAM_COMMIT" 2>/dev/null || cp "$root/WINE_COMMIT" "$out/UPSTREAM_COMMIT"
 cp -R "$up/include" "$out/include"
+# winnt.h stops on CPUs Windows does not run on (riscv64, s390x...). cmd never calls
+# NtCurrentTeb (only __WINESRC__ inlines do): a declaration is enough there.
+sed 's|^# error You must define NtCurrentTeb() for your architecture|NTSYSAPI struct _TEB * WINAPI NtCurrentTeb(void); /* wine-cmd: any other CPU */|' \
+  "$out/include/winnt.h" > "$out/include/winnt.h.tmp" && mv "$out/include/winnt.h.tmp" "$out/include/winnt.h"
+grep -q 'wine-cmd: any other CPU' "$out/include/winnt.h" || { echo "prepare: winnt.h NtCurrentTeb fallback not applied" >&2; exit 1; }
 echo "prepare: ready in $out"

@@ -42,12 +42,17 @@ common_win="-O2 -nostdinc -D_WIN32_WINNT=0x0a00 -DWINE_CMDPORT \
   -isystem $builtin -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing"
 
 if [ "$target" = windows ]; then
-  wflags="$common_win -D__WINESRC__ -municode -D_UCRT -D_USER32_ -D_KERNEL32_"
+  # The toolchain's C runtime: UCRT (MSYS2 UCRT64, CLANG*) or the older msvcrt.dll (MINGW32).
+  crt=$(printf '#include <_mingw.h>\n__MSVCRT_VERSION__\n' | $CC -E -P - 2>/dev/null | tail -n 1)
+  case "$crt" in *[eE]00*) ucrt=-D_UCRT ;; *) ucrt= ;; esac
+  wflags="$common_win -D__WINESRC__ -municode $ucrt -D_USER32_ -D_KERNEL32_"
   libs="-municode -static -lshell32 -lshlwapi -luser32 -ladvapi32 -lntdll -lpathcch"
   port_win="$port/src/strings.c $port/src/applets.c $port/src/win_applet.c"
   port_posix=""
 else
-  wflags="$common_win -fshort-wchar -fno-builtin -DCMDPORT_EXTENSIONLESS_EXECUTABLES"
+  # WINE_NO_LONG_TYPES: DWORD/ULONG/LONG are int-sized on every host, as Wine has them on LP64;
+  # on 32-bit hosts that is the same ABI and keeps the port's definitions one type.
+  wflags="$common_win -DWINE_NO_LONG_TYPES -fshort-wchar -fno-builtin -DCMDPORT_EXTENSIONLESS_EXECUTABLES"
   libs="-pthread"
   port_win="$port/src/strings.c $port/src/applets.c $port/src/crt.c"
   port_posix="$port/src/posix_base.c $port/src/posix_path.c $port/src/posix_file.c \
@@ -77,7 +82,7 @@ done
 for f in $port_posix "$port/src/debug.c"; do
   o=$obj/$(basename "$f" .c).o
   # shellcheck disable=SC2086
-  $CC -O2 -D_GNU_SOURCE -I$port/include -I$gen -I$inc -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing ${CFLAGS:-} -c "$f" -o "$o"
+  $CC -O2 -D_GNU_SOURCE -DWINE_NO_LONG_TYPES -I$port/include -I$gen -I$inc -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing ${CFLAGS:-} -c "$f" -o "$o"
   objs="$objs $o"
 done
 

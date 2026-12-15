@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cmdport_cpu.h"
 #include <windef.h>
 #include <winbase.h>
 #include <wincon.h>

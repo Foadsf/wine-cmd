@@ -3,8 +3,9 @@ Subject: [PATCH] cmd: let host executables without an extension match PATHEXT ".
 
 On POSIX hosts programs have no .exe extension. The port layer flags them in
 WIN32_FIND_DATAW.dwReserved1; this lets search_in_pathext() accept them when
-PATHEXT contains a "." entry, except for names of builtins (CALL ECHO must not
-run /bin/echo). Compiled only with CMDPORT_EXTENSIONLESS_EXECUTABLES.
+PATHEXT contains a "." entry. Names of builtins never resolve to such a program:
+CALL ECHO and "echo." (the file "echo" by Windows' path rules) must not run
+/bin/echo. Compiled only with CMDPORT_EXTENSIONLESS_EXECUTABLES.
 ---
 diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
 --- a/programs/cmd/wcmdmain.c
@@ -43,14 +44,25 @@ diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
              basefound_len = last - find.cFileName;
              /* skip foo.bar.exe when looking for foo.exe */
              if (pos < path + basefound_len || wcsnicmp(pos - basefound_len, find.cFileName, basefound_len))
-@@ -2163,6 +2181,10 @@
-             found = attribs != INVALID_FILE_ATTRIBUTES && !(attribs & FILE_ATTRIBUTE_DIRECTORY);
-         }
-         /* if foo.bat was given but not found, try to match foo.bat.bat (or any valid ext) */
+@@ -2153,6 +2171,10 @@
+         if (wcslen(sc->path) + 1 + wcslen(stemofsearch) >= ARRAY_SIZE(sc->path))
+             return ERROR_INVALID_FUNCTION;
+ 
 +#ifdef CMDPORT_EXTENSIONLESS_EXECUTABLES
 +        /* Builtin names (echo, rmdir, ...) never resolve to extensionless host programs. */
 +        cmdport_builtin_name = sc->cmd_index <= WCMD_EXIT;
 +#endif
-         if (!found) found = search_in_pathext(sc->path);
-         if (found)
+         /* 1. If extension supplied, see if that file exists */
+         wcscat(sc->path, L"\\");
+         wcscat(sc->path, stemofsearch);
+@@ -2161,6 +2183,10 @@
          {
+             DWORD attribs = GetFileAttributesW(sc->path);
+             found = attribs != INVALID_FILE_ATTRIBUTES && !(attribs & FILE_ATTRIBUTE_DIRECTORY);
++#ifdef CMDPORT_EXTENSIONLESS_EXECUTABLES
++            /* "echo." is the file "echo" by Windows' path rules: not a stand-in for the builtin. */
++            if (found && cmdport_builtin_name && stemofsearch[wcslen(stemofsearch) - 1] == L'.') found = FALSE;
++#endif
+         }
+         /* if foo.bat was given but not found, try to match foo.bat.bat (or any valid ext) */
+         if (!found) found = search_in_pathext(sc->path);

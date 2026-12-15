@@ -9,6 +9,7 @@
 #ifndef __WINE_WINE_DEBUG_H
 #define __WINE_WINE_DEBUG_H
 
+#include "cmdport_cpu.h"
 #include <windef.h>
 
 #ifdef __cplusplus
