@@ -1,0 +1,20 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: copy the whole terminator when %~ strips a leading quote
+
+The memmove moved len characters minus one byte: the last character's
+first byte. On little-endian hosts that byte is the low half of the
+terminator, so the string ends in time; on big-endian hosts the old last
+character survives and %~i of "A B" gives "A BB".
+---
+diff --git a/programs/cmd/batch.c b/programs/cmd/batch.c
+--- a/programs/cmd/batch.c
++++ b/programs/cmd/batch.c
+@@ -596,7 +596,7 @@
+         outputparam[len-1]=0x00;
+         len = len - 1;
+     }
+-    memmove(outputparam, &outputparam[1], (len * sizeof(WCHAR))-1);
++    memmove(outputparam, &outputparam[1], len * sizeof(WCHAR));
+   }
+ 
+   /* 2. Handle the special case of a $ */

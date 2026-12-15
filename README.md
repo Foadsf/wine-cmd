@@ -105,7 +105,7 @@ On Windows, build in an MSYS2 shell (`UCRT64`, `CLANGARM64`, ...) with `scripts/
 | Directory | What |
 |---|---|
 | `WINE_COMMIT` | the Wine commit this release is built from |
-| `patches/` | three small patches to Wine's sources, each with a description; the build stops if one no longer applies |
+| `patches/` | four small patches to Wine's sources, each with a description; the build stops if one no longer applies |
 | `port/include/cmdport*.h` | forced include: renames the C runtime calls so cmd's 16-bit `wchar_t` never reaches the host libc |
 | `port/src/crt.c` | the wide-string and `printf` functions cmd uses, with Windows semantics |
 | `port/src/posix_*.c` | the Win32 API on POSIX: files and find, paths and drives, console (VT), processes, environment, time and locale |

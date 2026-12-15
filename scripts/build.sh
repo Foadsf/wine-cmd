@@ -44,7 +44,7 @@ common_win="-O2 -nostdinc -D_WIN32_WINNT=0x0a00 -DWINE_CMDPORT \
 if [ "$target" = windows ]; then
   # The toolchain's C runtime: UCRT (MSYS2 UCRT64, CLANG*) or the older msvcrt.dll (MINGW32).
   crt=$(printf '#include <_mingw.h>\n__MSVCRT_VERSION__\n' | $CC -E -P - 2>/dev/null | tail -n 1)
-  case "$crt" in *[eE]00*) ucrt=-D_UCRT ;; *) ucrt= ;; esac
+  case "$crt" in *[eE]00*) ucrt=-D_UCRT ;; *) ucrt=-D_MSVCR_VER=0 ;; esac  # Wine's headers default to UCRT
   wflags="$common_win -D__WINESRC__ -municode $ucrt -D_USER32_ -D_KERNEL32_"
   libs="-municode -static -lshell32 -lshlwapi -luser32 -ladvapi32 -lntdll -lpathcch"
   port_win="$port/src/strings.c $port/src/applets.c $port/src/win_applet.c"
