@@ -177,6 +177,12 @@ static int sync_cursor(void)
         }
         resp[n++] = (char)c;
         if (c == 'R' || n >= sizeof(resp) - 1) break;
+        if (n > 2 && c >= 0x40 && c <= 0x7e)
+        {
+            /* A key typed ahead (arrow, F-key): not the reply, keep it for the line editor. */
+            for (size_t i = 0; i < n && pending_len < sizeof(pending); i++) pending[pending_len++] = (unsigned char)resp[i];
+            n = 0;
+        }
     }
     resp[n] = 0;
     if (n > 3 && sscanf(resp, "\x1b[%d;%dR", &row, &col) == 2)
@@ -185,6 +191,11 @@ static int sync_cursor(void)
         cur_x = col - 1;
         cursor_known = 1;
         ok = 1;
+    }
+    else
+    {
+        /* No reply (not a terminal emulator, or it timed out): whatever was read is input. */
+        for (size_t i = 0; i < n && pending_len < sizeof(pending); i++) pending[pending_len++] = (unsigned char)resp[i];
     }
     if (!was_raw) set_input_raw(0);
     return ok;
