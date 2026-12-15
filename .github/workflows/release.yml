@@ -1,0 +1,62 @@
+# Build every binary from a tag, check it against Wine's tests, and publish a GitHub Release.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)release
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: out
+      - name: Checksums and release notes
+        run: |
+          mkdir -p dist results
+          mv out/results-*.json results/
+          mv out/wine-cmd-* dist/
+          cd dist
+          chmod +x wine-cmd-*
+          for f in wine-cmd-*; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum wine-cmd-* | grep -v '\.sha256$' > SHA256SUMS
+          cd ..
+          python3 scripts/release-notes.py --tag "$TAG" --wine "$(cat WINE_COMMIT)" \
+            --results results --sums dist/SHA256SUMS > notes.md
+          cat notes.md
+      - name: Publish
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --title "wine-cmd $TAG" --notes-file notes.md
+          fi

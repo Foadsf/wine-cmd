@@ -1,0 +1,55 @@
+# Daily: when Wine changed cmd (or the programs and headers it is built with), move WINE_COMMIT to
+# Wine's tip, check that the patches apply and the tests pass, then tag and release.
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install widl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mingw-w64-tools
+      - id: bump
+        name: Compare with Wine master
+        run: |
+          old=$(cat WINE_COMMIT)
+          sh scripts/fetch-upstream.sh latest
+          new=$(git -C upstream rev-parse HEAD)
+          if [ "$new" = "$old" ]; then echo "Wine unchanged"; exit 0; fi
+          git -C upstream cat-file -e "$old^{commit}" 2>/dev/null || git -C upstream fetch -q --filter=blob:none origin "$old"
+          if git -C upstream diff --quiet "$old" "$new" -- programs/cmd programs/start programs/attrib include; then
+            echo "No change in the sources this project builds"; exit 0
+          fi
+          git -C upstream log --oneline "$old..$new" -- programs/cmd programs/start programs/attrib | head -50
+          echo "$new" > WINE_COMMIT
+          sh scripts/prepare.sh
+          sh scripts/build.sh build/cmd
+          python3 scripts/wine-tests.py --show 60 --allow-fail 15 build/cmd upstream/programs/cmd/tests
+          short=$(echo "$new" | cut -c1-7)
+          tag="v$(date -u +%Y.%m.%d)-wine.$short"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Update Wine to $short"
+          git tag "$tag"
+          git push origin HEAD "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check
+    if: needs.check.outputs.tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}

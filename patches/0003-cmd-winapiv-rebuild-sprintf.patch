@@ -1,0 +1,19 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: declare rebuild_sprintf WINAPIV
+
+Every other variadic function in cmd is WINAPIV, and it forwards its
+va_list to the C runtime. On x86_64 hosts where the Wine headers make
+va_list an ms_abi list, a plain variadic function sets it up wrongly and
+vswprintf() reads garbage (crash when a FOR command is rebuilt for a pipe).
+---
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -3428,7 +3428,7 @@
+ }
+ 
+-static BOOL rebuild_sprintf(struct command_rebuild *rb, const WCHAR *format, ...)
++static BOOL WINAPIV rebuild_sprintf(struct command_rebuild *rb, const WCHAR *format, ...)
+ {
+    int ret;
+    va_list args;

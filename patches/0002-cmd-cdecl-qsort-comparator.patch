@@ -1,0 +1,20 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: declare the FOR variable qsort comparator __cdecl
+
+qsort() calls its comparator with the C runtime convention; WCMD_compare
+already says so. On x86_64 hosts where Wine headers make the runtime ms_abi
+the unannotated comparator would be called with the wrong convention.
+---
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+index 394b444..f792531 100644
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -4207,7 +4207,7 @@ static BOOL for_loop_variables_push(struct for_loop_variables *flv, unsigned cha
+     return TRUE;
+ }
+ 
+-static int my_flv_compare(const void *a1, const void *a2)
++static int __cdecl my_flv_compare(const void *a1, const void *a2)
+ {
+     return *(const char*)a1 - *(const char*)a2;
+ }

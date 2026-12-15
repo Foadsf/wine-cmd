@@ -1,0 +1,56 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] cmd: let host executables without an extension match PATHEXT "."
+
+On POSIX hosts programs have no .exe extension. The port layer flags them in
+WIN32_FIND_DATAW.dwReserved1; this lets search_in_pathext() accept them when
+PATHEXT contains a "." entry, except for names of builtins (CALL ECHO must not
+run /bin/echo). Compiled only with CMDPORT_EXTENSIONLESS_EXECUTABLES.
+---
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -1912,6 +1912,11 @@
+     size_t end_command; /* offset in passed command string where command ends (followed by optional separator and then arguments) */
+ };
+ 
++#ifdef CMDPORT_EXTENSIONLESS_EXECUTABLES
++/* Set while searching for a name that is also a builtin (see search_command). */
++static BOOL cmdport_builtin_name;
++#endif
++
+ static BOOL search_in_pathext(WCHAR *path)
+ {
+     static struct
+@@ -1971,7 +1976,20 @@
+             unsigned i;
+ 
+             if (find.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+-            if (!(last = wcsrchr(find.cFileName, L'.'))) continue;
++            if (!(last = wcsrchr(find.cFileName, L'.')))
++            {
++#ifdef CMDPORT_EXTENSIONLESS_EXECUTABLES
++                /* Host executables have no extension: the port marks them in dwReserved1,
++                 * and they match a "." entry in PATHEXT. */
++                if ((find.dwReserved1 & 1) && !cmdport_builtin_name)
++                {
++                    for (i = 0; i < efound; i++)
++                        if (cached_pathext[i].length == 1 && cached_data[cached_pathext[i].offset] == L'.')
++                            efound = i;
++                }
++#endif
++                continue;
++            }
+             basefound_len = last - find.cFileName;
+             /* skip foo.bar.exe when looking for foo.exe */
+             if (pos < path + basefound_len || wcsnicmp(pos - basefound_len, find.cFileName, basefound_len))
+@@ -2163,6 +2181,10 @@
+             found = attribs != INVALID_FILE_ATTRIBUTES && !(attribs & FILE_ATTRIBUTE_DIRECTORY);
+         }
+         /* if foo.bat was given but not found, try to match foo.bat.bat (or any valid ext) */
++#ifdef CMDPORT_EXTENSIONLESS_EXECUTABLES
++        /* Builtin names (echo, rmdir, ...) never resolve to extensionless host programs. */
++        cmdport_builtin_name = sc->cmd_index <= WCMD_EXIT;
++#endif
+         if (!found) found = search_in_pathext(sc->path);
+         if (found)
+         {

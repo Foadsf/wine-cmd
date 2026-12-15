@@ -1,0 +1,186 @@
+# Prepare Wine's sources once, then build and test one binary per OS/architecture.
+# Every build runs Wine's own cmd conformance tests (programs/cmd/tests) before it is uploaded.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build (default: the triggering ref)
+        type: string
+        default: ''
+
+env:
+  # Lines of Wine's tests that cannot pass off Windows or on a CI machine (see README, "Status").
+  ALLOW_FAIL_POSIX: 15
+  ALLOW_FAIL_WINDOWS: 5
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Install widl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mingw-w64-tools
+      - name: Fetch Wine (sparse, blobless) at WINE_COMMIT
+        run: sh scripts/fetch-upstream.sh
+      - name: Prepare (copy, patch, generate headers and string tables)
+        run: sh scripts/prepare.sh
+      - run: tar -cf prepared.tar build/prepared upstream/programs/cmd/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepared
+          path: prepared.tar
+          retention-days: 5
+
+  linux:
+    needs: prepare
+    name: linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,  platform: linux/amd64,   runner: ubuntu-24.04 }
+          - { arch: x86,     platform: linux/386,     runner: ubuntu-24.04 }
+          - { arch: aarch64, platform: linux/arm64,   runner: ubuntu-24.04-arm }
+          - { arch: armv7,   platform: linux/arm/v7,  runner: ubuntu-24.04 }
+          - { arch: riscv64, platform: linux/riscv64, runner: ubuntu-24.04 }
+          - { arch: ppc64le, platform: linux/ppc64le, runner: ubuntu-24.04 }
+          - { arch: s390x,   platform: linux/s390x,   runner: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+      - run: tar -xf prepared.tar
+      - uses: docker/setup-qemu-action@v3
+      - name: Build (static, musl) and test in Alpine
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src alpine:3.21 sh -ec '
+            apk add --no-cache gcc musl-dev python3 >/dev/null
+            CFLAGS=-Os LDFLAGS="-static -s" sh scripts/build.sh dist/cmd
+            ./dist/cmd /c ver
+            python3 scripts/wine-tests.py --show 40 --timeout 3600 --allow-fail ${{ env.ALLOW_FAIL_POSIX }} \
+              --json dist/results.json dist/cmd upstream/programs/cmd/tests'
+          mkdir -p out
+          cp dist/cmd out/wine-cmd-linux-${{ matrix.arch }}
+          cp dist/results.json out/results-linux-${{ matrix.arch }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.arch }}
+          path: out/*
+
+  macos:
+    needs: prepare
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+      - run: tar -xf prepared.tar
+      - name: Build arm64 + x86_64, join into one universal binary
+        run: |
+          CC="clang -arch arm64 -mmacosx-version-min=11.0" sh scripts/build.sh dist/arm64/cmd
+          CC="clang -arch x86_64 -mmacosx-version-min=10.13" sh scripts/build.sh dist/x86_64/cmd
+          lipo -create -output dist/cmd dist/arm64/cmd dist/x86_64/cmd
+          strip -x dist/cmd
+          ln -sf cmd dist/cmd.exe
+          lipo -info dist/cmd
+      - name: Test (arm64)
+        run: |
+          ./dist/cmd /c ver
+          python3 scripts/wine-tests.py --show 40 --allow-fail ${{ env.ALLOW_FAIL_POSIX }} \
+            --json dist/results.json dist/cmd upstream/programs/cmd/tests
+      - name: Smoke test (x86_64 under Rosetta)
+        run: arch -x86_64 ./dist/cmd /c "ver & set /a 6*7" || echo "Rosetta not available"
+      - run: |
+          mkdir -p out
+          cp dist/cmd out/wine-cmd-macos-universal
+          cp dist/results.json out/results-macos-universal.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-macos-universal
+          path: out/*
+
+  windows:
+    needs: prepare
+    name: windows-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,  runner: windows-2022,   msystem: UCRT64,     pkg: mingw-w64-ucrt-x86_64-gcc,     cc: gcc }
+          - { arch: x86,     runner: windows-2022,   msystem: MINGW32,    pkg: mingw-w64-i686-gcc,            cc: gcc }
+          - { arch: aarch64, runner: windows-11-arm, msystem: CLANGARM64, pkg: mingw-w64-clang-aarch64-clang, cc: clang }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          install: ${{ matrix.pkg }} tar
+          update: false
+      - name: Build (static)
+        shell: msys2 {0}
+        run: |
+          tar -xf prepared.tar
+          CC=${{ matrix.cc }} LDFLAGS=-s sh scripts/build.sh dist/cmd.exe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test
+        shell: pwsh
+        run: |
+          ./dist/cmd.exe /c ver
+          python scripts/wine-tests.py --show 40 --allow-fail ${{ env.ALLOW_FAIL_WINDOWS }} --json dist/results.json dist/cmd.exe upstream/programs/cmd/tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item dist/cmd.exe out/wine-cmd-windows-${{ matrix.arch }}.exe
+          Copy-Item dist/results.json out/results-windows-${{ matrix.arch }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-windows-${{ matrix.arch }}
+          path: out/*
+
+  freebsd:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared
+      - run: tar -xf prepared.tar
+      - name: Build (static) and test in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y python3
+          run: |
+            set -e
+            LDFLAGS="-static -s" sh scripts/build.sh dist/cmd
+            ./dist/cmd /c ver
+            python3 scripts/wine-tests.py --show 40 --allow-fail ${{ env.ALLOW_FAIL_POSIX }} \
+              --json dist/results.json dist/cmd upstream/programs/cmd/tests
+            mkdir -p out
+            cp dist/cmd out/wine-cmd-freebsd-x86_64
+            cp dist/results.json out/results-freebsd-x86_64.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-freebsd-x86_64
+          path: out/*

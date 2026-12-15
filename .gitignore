@@ -1,0 +1,6 @@
+/upstream/
+/build/
+/dist/
+__pycache__/
+*.o
+/Open-Source Windows Terminals.md

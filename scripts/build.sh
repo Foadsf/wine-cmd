@@ -1,0 +1,90 @@
+#!/bin/sh
+# Compile a prepared tree (scripts/prepare.sh) into one cmd binary.
+#
+# Usage: scripts/build.sh [OUTPUT]          default: build/cmd (build/cmd.exe for Windows)
+# Environment:
+#   PREPARED  prepared tree (default build/prepared)
+#   CC        C compiler: gcc, clang, "zig cc -target aarch64-linux-musl", x86_64-w64-mingw32-gcc, ...
+#   TARGET    posix (default) or windows
+#   CFLAGS / LDFLAGS  extra flags (e.g. LDFLAGS=-static)
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+prep=${PREPARED:-$root/build/prepared}
+CC=${CC:-cc}
+target=${TARGET:-}
+if [ -z "$target" ]; then
+  case "$($CC -dumpmachine 2>/dev/null || echo unknown)" in
+    *mingw*|*windows*|*cygwin*) target=windows ;;
+    *) target=posix ;;
+  esac
+fi
+if [ "$target" = windows ]; then default_out=$root/build/cmd.exe; else default_out=$root/build/cmd; fi
+out=${1:-$default_out}
+obj=$(dirname "$out")/obj-$(basename "$out")
+rm -rf "$obj"
+mkdir -p "$obj"
+
+src=$prep/src/programs/cmd
+inc=$prep/include
+gen=$prep/gen
+port=$root/port
+
+# Compiler's own headers (stdarg.h & co.) after Wine's msvcrt ones.
+builtin=$($CC -print-file-name=include 2>/dev/null || true)
+case "$builtin" in
+  /*|[A-Za-z]:*) ;;
+  *) builtin="$($CC -print-resource-dir 2>/dev/null)/include" ;;
+esac
+
+common_win="-O2 -nostdinc -D_WIN32_WINNT=0x0a00 -DWINE_CMDPORT \
+  -include $port/include/cmdport.h -I$port/include -I$gen -I$src -I$inc/msvcrt -I$inc \
+  -isystem $builtin -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing"
+
+if [ "$target" = windows ]; then
+  wflags="$common_win -D__WINESRC__ -municode -D_UCRT -D_USER32_ -D_KERNEL32_"
+  libs="-municode -static -lshell32 -lshlwapi -luser32 -ladvapi32 -lntdll -lpathcch"
+  port_win="$port/src/strings.c $port/src/applets.c $port/src/win_applet.c"
+  port_posix=""
+else
+  wflags="$common_win -fshort-wchar -fno-builtin -DCMDPORT_EXTENSIONLESS_EXECUTABLES"
+  libs="-pthread"
+  port_win="$port/src/strings.c $port/src/applets.c $port/src/crt.c"
+  port_posix="$port/src/posix_base.c $port/src/posix_path.c $port/src/posix_file.c \
+    $port/src/posix_console.c $port/src/posix_process.c $port/src/posix_misc.c"
+fi
+
+# Wine programs built into the same binary as applets (see port/src/applets.c).
+applets="start attrib"
+
+objs=""
+for f in "$src"/batch.c "$src"/builtins.c "$src"/directory.c "$src"/wcmdmain.c "$gen"/cmd_strings.c $port_win; do
+  o=$obj/$(basename "$f" .c).o
+  extra=""
+  [ "$f" = "$src/wcmdmain.c" ] && extra="-Dwmain=cmd_wmain"
+  # shellcheck disable=SC2086
+  $CC $wflags $extra ${CFLAGS:-} -c "$f" -o "$o"
+  objs="$objs $o"
+done
+for a in $applets; do
+  adir=$prep/src/programs/$a
+  # shellcheck disable=SC2086
+  $CC $wflags -Dwmain=${a}_wmain -I"$adir" ${CFLAGS:-} -c "$adir/$a.c" -o "$obj/app_$a.o"
+  # shellcheck disable=SC2086
+  $CC $wflags -I"$adir" ${CFLAGS:-} -c "$gen/${a}_strings.c" -o "$obj/app_${a}_strings.o"
+  objs="$objs $obj/app_$a.o $obj/app_${a}_strings.o"
+done
+for f in $port_posix "$port/src/debug.c"; do
+  o=$obj/$(basename "$f" .c).o
+  # shellcheck disable=SC2086
+  $CC -O2 -D_GNU_SOURCE -I$port/include -I$gen -I$inc -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing ${CFLAGS:-} -c "$f" -o "$o"
+  objs="$objs $o"
+done
+
+# shellcheck disable=SC2086
+$CC -o "$out" $objs $libs ${LDFLAGS:-}
+if [ "$target" != windows ]; then
+  # Scripts call "cmd.exe" by name: make that name reach this binary too.
+  ln -sf "$(basename "$out")" "$(dirname "$out")/cmd.exe"
+fi
+echo "build: $out"
