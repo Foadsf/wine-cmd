@@ -229,6 +229,9 @@ def run_one(cmd: str, test_path: str, timeout: int):
         with open(os.path.join(work, name), "wb") as f:
             f.write(convert_input(data))
         env = dict(os.environ)
+        # Set by some agent hosts, not by Windows: real cmd.exe would stop finding the test script.
+        for k in [k for k in env if k.upper() == "NODEFAULTCURRENTDIRECTORYINEXEPATH"]:
+            del env[k]
         cmd_dir = os.path.dirname(os.path.abspath(cmd))
         path = env.get("PATH", "").split(os.pathsep)
         if os.name == "nt":
@@ -244,7 +247,8 @@ def run_one(cmd: str, test_path: str, timeout: int):
         with open(os.path.join(work, "test.out"), "wb") as fo, open(os.path.join(work, "test.err"), "wb") as fe:
             try:
                 subprocess.run([os.path.abspath(cmd), "/c", name], cwd=work, stdout=fo, stderr=fe,
-                               stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+                               stdin=subprocess.DEVNULL, env=env, timeout=timeout,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 timed_out = False
             except subprocess.TimeoutExpired:
                 timed_out = True

@@ -100,6 +100,20 @@ python3 scripts/wine-tests.py build/cmd upstream/programs/cmd/tests
 
 On Windows, build in an MSYS2 shell (`UCRT64`, `CLANGARM64`, ...) with `scripts/build.sh build/cmd.exe`: Wine's cmd then compiles against the real Win32 API and the port layer is not used.
 
+On Windows you can also check the binary against Windows' own cmd: `scripts/compare-cmd.py` runs the same scripts under both shells and diffs stdout, stderr and the exit code. Each script runs eight empty directories below a private root, so a test that climbs out of its folder cannot reach real files. Pass `--wine` for Wine's test files; it expands their `@space@` and `@tab@` placeholders.
+
+```powershell
+python scripts\compare-cmd.py C:\Windows\System32\cmd.exe build\cmd.exe tests\compare\*.cmd
+```
+
+On Windows 11 (build 26300), 8 of the 11 scripts in `tests/compare` give identical output. The other three differ where Wine's cmd itself differs from Windows:
+
+- the wording of TYPE's error and of VERIFY;
+- the spacing of a bracketed block that is piped;
+- a batch file's exit code: Wine returns ERRORLEVEL, Windows returns the last command's result.
+
+With Wine's own test files, every remaining stdout difference is one that Wine already marks `todo_wine`, or one where Windows 11 itself differs from Wine's recorded Windows output. Error messages use Wine's wording.
+
 ## How it works
 
 | Directory | What |
