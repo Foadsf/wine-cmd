@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <sys/time.h>
 #include <utime.h>
+#include <sys/mman.h>
 
 
 static int applet_stat(const char *upath, struct stat *st);
@@ -530,8 +531,8 @@ static int is_self_dir(const char *udir, size_t len)
     return slash && (size_t)(slash - self) == len && !strncmp(udir, self, len);
 }
 
-/* A file name "<applet>.exe" (or "<applet>") in the binary's directory, absent from disk:
- * it stats as the binary itself. */
+/* A file name "<applet>.exe" in the binary's directory, absent from disk: it stats as the
+ * binary itself. Only the .exe name, as in System32 (WHERE would list a bare name too). */
 static int applet_stat(const char *upath, struct stat *st)
 {
     const char *base = strrchr(upath, '/');
@@ -540,7 +541,7 @@ static int applet_stat(const char *upath, struct stat *st)
     for (int i = 0; cp_applet_names[i]; i++)
     {
         size_t n = strlen(cp_applet_names[i]);
-        if (!strncasecmp(base, cp_applet_names[i], n) && (!base[n] || !strcasecmp(base + n, ".exe")))
+        if (!strncasecmp(base, cp_applet_names[i], n) && !strcasecmp(base + n, ".exe"))
             return stat(cp_self_exe(), st);
     }
     return -1;
@@ -1051,6 +1052,7 @@ struct cp_file
     int eof;
     int utf16;        /* 0 unknown/UTF-8, 1 UTF-16LE */
     int bom_checked;
+    int is_std;       /* stdin/stdout/stderr: never closed or freed */
     unsigned char buf[8192];
     size_t pos, len;
 };
@@ -1191,8 +1193,129 @@ int cp_file_close(void *vf)
     struct cp_file *f = vf;
     int status = 0;
     if (!f) return -1;
+    if (f->is_std) return 0;
     close(f->fd);
     if (f->pid > 0) cp_reap(f->pid, &status);
     free(f);
     return status;
+}
+
+/* The standard streams as FILEs, for the applets' stdin/stdout/stderr (crt.c). */
+static struct cp_file std_files[3] = {
+    { .fd = 0, .pid = -1, .is_std = 1 }, { .fd = 1, .pid = -1, .is_std = 1 }, { .fd = 2, .pid = -1, .is_std = 1 },
+};
+
+void *cp_file_std(unsigned int index)
+{
+    return index < 3 ? &std_files[index] : NULL;
+}
+
+int cp_file_fd(void *vf)
+{
+    struct cp_file *f = vf;
+    return f ? f->fd : -1;
+}
+
+/* fgets: bytes as they are (binary), up to and including a newline. */
+char *cp_file_gets(char *out, int n, void *vf)
+{
+    struct cp_file *f = vf;
+    int o = 0;
+    if (!f || n <= 0) return NULL;
+    f->bom_checked = 1;
+    while (o < n - 1)
+    {
+        int b = file_byte(f);
+        if (b < 0) break;
+        out[o++] = (char)b;
+        if (b == '\n') break;
+    }
+    if (!o) return NULL;
+    out[o] = 0;
+    return out;
+}
+
+size_t cp_file_read(void *buf, size_t size, size_t count, void *vf)
+{
+    struct cp_file *f = vf;
+    size_t want = size * count, got = 0;
+    if (!f || !want) return 0;
+    f->bom_checked = 1;
+    while (got < want && file_fill(f))
+    {
+        size_t k = f->len - f->pos;
+        if (k > want - got) k = want - got;
+        memcpy((char *)buf + got, f->buf + f->pos, k);
+        f->pos += k;
+        got += k;
+    }
+    return got / size;
+}
+
+int *cp_errno(void)
+{
+    return &errno;
+}
+
+/* ------------------------------------------------------------------ sizes and mappings */
+
+DWORD WINAPI GetFileSize(HANDLE h, LPDWORD high)
+{
+    struct stat st;
+    int fd = cp_handle_fd(h);
+    if (fd < 0 || fstat(fd, &st)) { SetLastError(ERROR_INVALID_HANDLE); return INVALID_FILE_SIZE; }
+    if (high) *high = (DWORD)((ULONGLONG)st.st_size >> 32);
+    SetLastError(NO_ERROR);
+    return (DWORD)st.st_size;
+}
+
+HANDLE WINAPI FindFirstFileExW(LPCWSTR spec, FINDEX_INFO_LEVELS level, LPVOID data, FINDEX_SEARCH_OPS op,
+                               LPVOID filter, DWORD flags)
+{
+    (void)level; (void)op; (void)filter; (void)flags; /* the basic search does what these ask */
+    return FindFirstFileW(spec, data);
+}
+
+/* A file mapping is the file's descriptor; a view is a private read-only mmap of it. */
+HANDLE WINAPI CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_high,
+                                 DWORD size_low, LPCWSTR name)
+{
+    int fd = cp_handle_fd(file);
+    struct cp_handle *h;
+    (void)sa; (void)protect; (void)size_high; (void)size_low; (void)name;
+    if (fd < 0) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    h = cp_handle_new(CP_FD);
+    h->fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    return (HANDLE)h;
+}
+
+static struct { void *addr; size_t len; } views[16];
+
+LPVOID WINAPI MapViewOfFile(HANDLE mapping, DWORD access, DWORD off_high, DWORD off_low, SIZE_T size)
+{
+    int fd = cp_handle_fd(mapping);
+    struct stat st;
+    off_t off = (off_t)(((ULONGLONG)off_high << 32) | off_low);
+    void *p;
+    (void)access;
+    if (fd < 0 || fstat(fd, &st)) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    if (!size) size = (SIZE_T)(st.st_size - off);
+    if (!size) size = 1; /* an empty file still maps */
+    p = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, off);
+    if (p == MAP_FAILED) { cp_set_errno_error(errno); return NULL; }
+    for (int i = 0; i < 16; i++) if (!views[i].addr) { views[i].addr = p; views[i].len = size; break; }
+    return p;
+}
+
+BOOL WINAPI UnmapViewOfFile(LPCVOID addr)
+{
+    for (int i = 0; i < 16; i++)
+        if (views[i].addr == addr)
+        {
+            munmap(views[i].addr, views[i].len);
+            views[i].addr = NULL;
+            return TRUE;
+        }
+    SetLastError(ERROR_INVALID_ADDRESS);
+    return FALSE;
 }

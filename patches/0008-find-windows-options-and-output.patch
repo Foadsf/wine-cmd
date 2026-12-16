@@ -1,0 +1,172 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] find: add /V and /N, and print as Windows does
+
+/V prints the lines that do not contain the string and /N numbers lines as
+[n]; /OFF[LINE] is accepted. A missing file is reported on stderr and does
+not stop the search. Counts are printed for standard input too, and line
+counts start again for each file.
+---
+diff --git a/programs/find/find.c b/programs/find/find.c
+--- a/programs/find/find.c
++++ b/programs/find/find.c
+@@ -27,8 +27,11 @@
+ 
+ static int flag_case_sensitive = 1;
+ static int flag_line_count;
++static int flag_invert;       /* /V: lines that do not contain the string */
++static int flag_line_numbers; /* /N: [n] before each line */
+ 
+ static unsigned int line_count;
++static unsigned int line_number;
+ 
+ static BOOL read_char_from_handle(HANDLE handle, char *char_out)
+ {
+@@ -120,18 +123,24 @@
+ 
+ static BOOL run_find_for_line(const WCHAR *line, const WCHAR *tofind)
+ {
+-    void *found;
++    BOOL found = FALSE;
+ 
+-    if (lstrlenW(line) == 0 || lstrlenW(tofind) == 0)
+-        return FALSE;
+-
+-    found = flag_case_sensitive ? wcsstr(line, tofind) : StrStrIW(line, tofind);
++    line_number++;
++    if (lstrlenW(line) && lstrlenW(tofind))
++        found = (flag_case_sensitive ? wcsstr(line, tofind) : StrStrIW(line, tofind)) != NULL;
++    if (flag_invert) found = !found;
+ 
+     if (found)
+     {
+         if (flag_line_count) line_count++;
+         else
+         {
++            if (flag_line_numbers)
++            {
++                WCHAR num[16];
++                wsprintfW(num, L"[%u]", line_number);
++                write_to_stdout(num);
++            }
+             write_to_stdout(line);
+             write_to_stdout(L"\r\n");
+         }
+@@ -148,6 +157,41 @@
+     write_to_stdout(buffer);
+ }
+ 
++/* Windows' find splits its own command line: text in quotes is taken as it is, with "" for a
++ * quote, so find "\" looks for a backslash (C runtime rules would read \" as a quote). */
++static WCHAR **split_command_line(const WCHAR *p, int *count)
++{
++    WCHAR **args = malloc((wcslen(p) / 2 + 3) * sizeof(*args));
++    int n = 1;
++
++    args[0] = (WCHAR *)L"find";
++    if (*p == '"') { for (p++; *p && *p != '"'; p++); if (*p) p++; }
++    while (*p && *p != ' ' && *p != '\t') p++;   /* the program name */
++    for (;;)
++    {
++        WCHAR *arg, *d;
++
++        while (*p == ' ' || *p == '\t') p++;
++        if (!*p) break;
++        arg = d = malloc((wcslen(p) + 1) * sizeof(WCHAR));
++        while (*p && *p != ' ' && *p != '\t')
++        {
++            if (*p != '"') { *d++ = *p++; continue; }
++            for (p++; *p; p++)
++            {
++                if (*p == '"' && p[1] == '"') *d++ = *p++;
++                else if (*p == '"') { p++; break; }
++                else *d++ = *p;
++            }
++        }
++        *d = 0;
++        args[n++] = arg;
++    }
++    args[n] = NULL;
++    *count = n;
++    return args;
++}
++
+ int __cdecl wmain(int argc, WCHAR *argv[])
+ {
+     WCHAR *line;
+@@ -157,6 +201,12 @@
+     int file_paths_len = 0;
+     int file_paths_max = 0;
+     WCHAR** file_paths = NULL;
++    const WCHAR *cmdline = GetCommandLineW();
++
++    if (cmdline)
++    {
++        argv = split_command_line(cmdline, &argc);
++    }
+ 
+     TRACE("running find:");
+     for (i = 0; i < argc; i++)
+@@ -181,6 +231,20 @@
+                 flag_line_count = 1;
+                 break;
+ 
++            case 'v':
++            case 'V':
++                flag_invert = 1;
++                break;
++
++            case 'n':
++            case 'N':
++                flag_line_numbers = 1;
++                break;
++
++            case 'o': /* /OFF[LINE]: also files with the offline attribute, which this never skips */
++            case 'O':
++                if (!wcsicmp(argv[i], L"/off") || !wcsicmp(argv[i], L"/offline")) break;
++                /* fall through */
+             default:
+                 output_resource_message(IDS_INVALID_SWITCH);
+                 return 2;
+@@ -229,10 +293,19 @@
+                 LoadStringW(GetModuleHandleW(NULL), IDS_FILE_NOT_FOUND, buffer_message, ARRAY_SIZE(buffer_message));
+ 
+                 wsprintfW(message, buffer_message, file_path_upper);
+-                write_to_stdout(message);
++                {
++                    /* Windows writes this to standard error */
++                    DWORD written;
++                    char *msg_a = malloc(wcslen(message) * 3 + 1);
++                    int len = WideCharToMultiByte(CP_ACP, 0, message, -1, msg_a, wcslen(message) * 3 + 1, NULL, NULL);
++                    WriteFile(GetStdHandle(STD_ERROR_HANDLE), msg_a, len ? len - 1 : 0, &written, NULL);
++                    free(msg_a);
++                }
+                 continue;
+             }
+ 
++            line_count = 0;
++            line_number = 0;
+             write_to_stdout(L"\r\n---------- ");
+             write_to_stdout(file_path_upper);
+             if (flag_line_count) write_to_stdout(L": ");
+@@ -248,7 +321,7 @@
+ 
+             if (flag_line_count)
+             {
+-                wsprintfW(buf, L"%u\r\n\r\n", line_count);
++                wsprintfW(buf, L"%u\r\n", line_count);
+                 write_to_stdout(buf);
+             }
+             CloseHandle(input);
+@@ -264,6 +337,12 @@
+ 
+             free(line);
+         }
++        if (flag_line_count)
++        {
++            WCHAR buf[16];
++            wsprintfW(buf, L"%u\r\n", line_count);
++            write_to_stdout(buf);
++        }
+     }
+ 
+     free(file_paths);

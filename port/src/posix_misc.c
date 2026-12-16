@@ -314,6 +314,40 @@ LSTATUS WINAPI RegEnumKeyExW(HKEY key, DWORD index, LPWSTR name, LPDWORD name_le
     return ERROR_NO_MORE_ITEMS;
 }
 
+LSTATUS WINAPI RegEnumValueW(HKEY key, DWORD index, LPWSTR name, LPDWORD name_len, LPDWORD reserved,
+                             LPDWORD type, LPBYTE data, LPDWORD data_len)
+{
+    (void)key; (void)index; (void)name; (void)name_len; (void)reserved; (void)type; (void)data; (void)data_len;
+    return ERROR_NO_MORE_ITEMS;
+}
+
+/* The registry here holds empty root keys only (see RegOpenKeyExW). */
+LSTATUS WINAPI RegQueryInfoKeyW(HKEY key, LPWSTR cls, LPDWORD cls_len, LPDWORD reserved, LPDWORD subkeys,
+                                LPDWORD max_subkey, LPDWORD max_class, LPDWORD values, LPDWORD max_value_name,
+                                LPDWORD max_value, LPDWORD security, PFILETIME last_write)
+{
+    (void)key; (void)reserved;
+    if (cls && cls_len && *cls_len) cls[0] = 0;
+    if (cls_len) *cls_len = 0;
+    if (subkeys) *subkeys = 0;
+    if (max_subkey) *max_subkey = 0;
+    if (max_class) *max_class = 0;
+    if (values) *values = 0;
+    if (max_value_name) *max_value_name = 0;
+    if (max_value) *max_value = 0;
+    if (security) *security = 0;
+    if (last_write) last_write->dwLowDateTime = last_write->dwHighDateTime = 0;
+    return ERROR_SUCCESS;
+}
+
+LSTATUS WINAPI RegDeleteTreeW(HKEY key, LPCWSTR sub) { (void)key; (void)sub; return ERROR_FILE_NOT_FOUND; }
+
+void WINAPI Sleep(DWORD ms)
+{
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+}
+
 /* ------------------------------------------------------------------ security and NT: unsupported */
 
 BOOL WINAPI GetFileSecurityW(LPCWSTR name, SECURITY_INFORMATION info, PSECURITY_DESCRIPTOR sd, DWORD len, LPDWORD needed)

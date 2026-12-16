@@ -1,0 +1,58 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] timeout: use Windows' messages, countdown and exit codes
+
+Errors use Windows' texts. Redirected input returns 1 as on Windows, not
+101. The prompt counts down the seconds left instead of up, and the key that
+ends the wait is consumed instead of being left for the shell.
+---
+diff --git a/programs/timeout/main.c b/programs/timeout/main.c
+--- a/programs/timeout/main.c
++++ b/programs/timeout/main.c
+@@ -156,7 +156,7 @@
+     if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &dummy))
+     {
+         timeout_error_wprintf(STRING_ERROR_REDIRECT);
+-        return 101;
++        return 1; /* as on Windows */
+     }
+ 
+     if (nobreak)
+@@ -166,7 +166,8 @@
+ 
+     for (i = 0; (wait_time < 0) || (i < wait_time); i++)
+     {
+-        timeout_wprintf(STRING_WAITING_SINCE, i);
++        /* Windows counts down; with -1 it waits for a key without a count */
++        if (wait_time >= 0) timeout_wprintf(STRING_WAITING_SINCE, wait_time - i);
+         timeout_message((nobreak == 0) ? STRING_PRESS_KEY : STRING_PRESS_CTRLC);
+         putc('\r', stdout);
+         if (stop)
+@@ -175,6 +176,8 @@
+         }
+         if ((nobreak == 0) && _kbhit())
+         {
++            /* the key only ends the wait, as on Windows: it is not left for the shell */
++            FlushConsoleInputBuffer(GetStdHandle(STD_INPUT_HANDLE));
+             break;
+         }
+         Sleep(1000);
+diff --git a/programs/timeout/timeout.rc b/programs/timeout/timeout.rc
+--- a/programs/timeout/timeout.rc
++++ b/programs/timeout/timeout.rc
+@@ -25,10 +25,10 @@
+ STRINGTABLE
+ {
+     STRING_USAGE,               "Usage: timeout /T <timeout> [</NOBREAK>]\n"
+-    STRING_BAD_COMMAND_LINE,    "TIMEOUT: Bad command line\n"
+-    STRING_WAITING_SINCE,       "waiting since %d sec. "
+-    STRING_PRESS_CTRLC,         "press CTRL+C..."
+-    STRING_PRESS_KEY,           "press a key to continue..."
+-    STRING_ERROR_REDIRECT,      "ERROR: not possible to redirect input\n"
+-    STRING_TIMEOUT_INVALID,     "ERROR: Timeout value out of range or invalid number. Valid range is -1 to 99999.\n"
++    STRING_BAD_COMMAND_LINE,    "ERROR: Invalid syntax.\nType \"TIMEOUT /?\" for usage.\n"
++    STRING_WAITING_SINCE,       "Waiting for %2d seconds, "
++    STRING_PRESS_CTRLC,         "press CTRL+C to quit ..."
++    STRING_PRESS_KEY,           "press a key to continue ..."
++    STRING_ERROR_REDIRECT,      "ERROR: Input redirection is not supported, exiting the process immediately.\n"
++    STRING_TIMEOUT_INVALID,     "ERROR: Invalid value for timeout (/T) specified. Valid range is -1 to 99999.\n"
+ }

@@ -65,9 +65,19 @@ Variables keep their values from the host. cmd also finds the ones Windows alway
 
 Output uses CRLF, as on Windows, because scripts and their tests depend on it.
 
-### START and ATTRIB
+### The programs Windows ships beside cmd
 
-On Windows, cmd's `START` runs `start.exe` and `ATTRIB` is a separate program. Both are Wine programs too and are compiled into the same binary. Run under the name `start` or `attrib` (a link or a copy), the binary acts as that program. On non-Windows hosts the `R` attribute maps to the write permission of files. On directories it is the sticky bit, because Windows does not let a read-only directory stop anything.
+Batch files call `find`, `findstr`, `xcopy`, `where`, `timeout`, `fc`, `reg`, `attrib` and `start` as if they were part of cmd. They are separate programs on Windows. Here they are Wine's programs, compiled into the same binary and patched to behave like Windows' own: options, output, messages and exit codes. Run under one of these names (a link or a copy), the binary acts as that program.
+
+On Linux and macOS they appear as `find.exe` and so on in the binary's directory. As with System32 on Windows, that directory comes first on `PATH`, so `find` in a batch file is Windows' find, not the host's. The host's `find` is still reachable by its full path (`C:\usr\bin\find`). On Windows, cmd runs Windows' own programs.
+
+Known limits:
+
+- `ATTRIB`: on non-Windows hosts the `R` attribute maps to the write permission of files. On directories it is the sticky bit, because Windows does not let a read-only directory stop anything.
+- `REG`: there is no registry off Windows. Queries report that the key does not exist, and changes fail.
+- `FC`: names files as they were given. Windows prints the second file's 8.3 short name (`B.TXT`).
+- `FINDSTR`: regular expressions, `/B /E /X /V /N /M /S /I /L /R /C:`. `/G:`, `/F:` and `/D:` are not implemented, and `/A:` does not colour output.
+- `TIMEOUT`: needs a terminal for its input, as on Windows.
 
 ## Status
 
@@ -106,7 +116,7 @@ On Windows you can also check the binary against Windows' own cmd: `scripts/comp
 python scripts\compare-cmd.py C:\Windows\System32\cmd.exe build\cmd.exe tests\compare\*.cmd
 ```
 
-Patches 0005 to 0007 make Wine's cmd behave like Windows' where Wine differs:
+Patches 0005 to 0007 make Wine's cmd behave like Windows' where Wine differs (0008 to 0014 do the same for the programs above):
 
 - `cmd /c` returns the last command's result, not ERRORLEVEL;
 - `exit` and `exit /b` without a number keep ERRORLEVEL;
@@ -116,7 +126,7 @@ Patches 0005 to 0007 make Wine's cmd behave like Windows' where Wine differs:
 
 On Windows 11 (build 26300), with these patches:
 
-- 11 of the 12 scripts in `tests/compare` give identical output, including the exit codes in `12-exit-codes.cmd`. The exception is one extra space when a bracketed block is piped.
+- 11 of the 13 scripts in `tests/compare` give identical output, including the exit codes in `12-exit-codes.cmd`. The exceptions are one extra space when a bracketed block is piped, and FC's short names in `13-external-tools.cmd`. The Linux build gives the same output as Windows' cmd for all 13, with the same two exceptions.
 - Wine's `test_cmdline.cmd` gives identical output.
 
 What still differs in Wine's other test files are commands Wine implements differently, such as BREAK, MKLINK's help text, and the ASSOC and FTYPE messages. On Linux and macOS a process exit code keeps only its low 8 bits, so SET /A's error codes (0x400023CC and up) are correct in ERRORLEVEL but truncated as an exit status.
@@ -126,11 +136,11 @@ What still differs in Wine's other test files are commands Wine implements diffe
 | Directory | What |
 |---|---|
 | `WINE_COMMIT` | the Wine commit this release is built from |
-| `patches/` | four small patches to Wine's sources, each with a description; the build stops if one no longer applies |
+| `patches/` | patches to Wine's sources, each with a description; the build stops if one no longer applies |
 | `port/include/cmdport*.h` | forced include: renames the C runtime calls so cmd's 16-bit `wchar_t` never reaches the host libc |
 | `port/src/crt.c` | the wide-string and `printf` functions cmd uses, with Windows semantics |
 | `port/src/posix_*.c` | the Win32 API on POSIX: files and find, paths and drives, console (VT), processes, environment, time and locale |
-| `port/src/applets.c` | which Wine program runs (cmd, start, attrib) |
+| `port/src/applets.c` | which Wine program runs (cmd, start, attrib, find, findstr, xcopy, where, timeout, fc, reg) |
 | `scripts/rc2c.py` | turns the programs' `.rc` string tables into C, for `LoadStringW` |
 | `scripts/wine-tests.py` | a line-for-line port of the comparison in Wine's `programs/cmd/tests/batch.c` |
 

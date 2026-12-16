@@ -363,6 +363,22 @@ int __cdecl cmdport_memcmp(const void *a, const void *b, size_t n) { return memc
 size_t __cdecl cmdport_strlen(const char *s) { return strlen(s); }
 char * __cdecl cmdport_strcpy(char *d, const char *s) { return strcpy(d, s); }
 int __cdecl cmdport_strcmp(const char *a, const char *b) { return strcmp(a, b); }
+char * __cdecl cmdport_strchr(const char *s, int c) { return strchr(s, c); }
+char * __cdecl cmdport_strrchr(const char *s, int c) { return strrchr(s, c); }
+int __cdecl cmdport_strncmp(const char *a, const char *b, size_t n) { return strncmp(a, b, n); }
+char * __cdecl cmdport_strpbrk(const char *s, const char *set) { return strpbrk(s, set); }
+char * __cdecl cmdport_strstr(const char *s, const char *f) { return strstr(s, f); }
+/* ctype in the "C" locale, as the applets expect: never the host's locale tables */
+int __cdecl cmdport_isupper(int c) { return c >= 'A' && c <= 'Z'; }
+int __cdecl cmdport_islower(int c) { return c >= 'a' && c <= 'z'; }
+int __cdecl cmdport_isalpha(int c) { return cmdport_isupper(c) || cmdport_islower(c); }
+int __cdecl cmdport_isdigit(int c) { return c >= '0' && c <= '9'; }
+int __cdecl cmdport_isalnum(int c) { return cmdport_isalpha(c) || cmdport_isdigit(c); }
+int __cdecl cmdport_isxdigit(int c) { return cmdport_isdigit(c) || ((c | 32) >= 'a' && (c | 32) <= 'f'); }
+int __cdecl cmdport_isspace(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+int __cdecl cmdport_isprint(int c) { return c >= 0x20 && c < 0x7f; }
+int __cdecl cmdport_toupper(int c) { return cmdport_islower(c) ? c - 32 : c; }
+int __cdecl cmdport_tolower(int c) { return cmdport_isupper(c) ? c + 32 : c; }
 int __cdecl cmdport_atoi(const char *s) { return atoi(s); }
 char * __cdecl cmdport_getenv(const char *s) { return getenv(s); }
 void __cdecl cmdport_exit(int code) { cp_console_restore(); cp_status_report((DWORD)code); exit(code); }
@@ -666,28 +682,31 @@ void cp_env_init(char **envp)
         if (slash) { if (slash == dir) slash[1] = 0; else *slash = 0; }
         env_default_path("SystemRoot", dir);
         env_default_path("windir", dir);
-        /* PATH reaches the system directory on Windows: here it holds the applets (attrib...). */
+        /* PATH starts with the system directory on Windows, so "find" or "timeout" is Windows'
+         * own program and not a host one of the same name: here that directory is this binary's,
+         * where the applets appear. Put it first, once. */
         WCHAR *ddir = cp_dos_path(dir);
         if (ddir)
         {
             const WCHAR *cur = env_get_a("PATH");
-            size_t dl = cp_wlen(ddir), found = 0;
+            size_t dl = cp_wlen(ddir), cl = cur ? cp_wlen(cur) : 0, n = dl;
+            WCHAR *np = malloc((cl + dl + 2) * sizeof(WCHAR));
+            memcpy(np, ddir, dl * sizeof(WCHAR));
             for (const WCHAR *p = cur; p && *p; )
             {
                 const WCHAR *e = p;
                 while (*e && *e != ';') e++;
-                if ((size_t)(e - p) == dl && !cp_wnicmp(p, ddir, dl)) { found = 1; break; }
+                if (e > p && !((size_t)(e - p) == dl && !cp_wnicmp(p, ddir, dl)))
+                {
+                    np[n++] = ';';
+                    memcpy(np + n, p, (e - p) * sizeof(WCHAR));
+                    n += e - p;
+                }
                 p = *e ? e + 1 : e;
             }
-            if (!found)
-            {
-                size_t cl = cur ? cp_wlen(cur) : 0;
-                WCHAR *np = malloc((cl + dl + 2) * sizeof(WCHAR));
-                if (cl) { memcpy(np, cur, cl * sizeof(WCHAR)); np[cl++] = ';'; }
-                memcpy(np + cl, ddir, (dl + 1) * sizeof(WCHAR));
-                env_set_a("PATH", np);
-                free(np);
-            }
+            np[n] = 0;
+            env_set_a("PATH", np);
+            free(np);
             free(ddir);
         }
         free(dir);

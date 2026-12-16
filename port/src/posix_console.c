@@ -744,3 +744,27 @@ BOOL WINAPI ReadConsoleW(HANDLE h, void *buffer, DWORD size, DWORD *read_count, 
     *read_count = (DWORD)(out < size ? out : size);
     return TRUE;
 }
+
+/* _kbhit (crt.c), for TIMEOUT: has a key been pressed? A terminal stays in raw mode from the first
+ * call until exit (cp_console_restore), so a key counts without Enter, as on a Windows console;
+ * the key is left for the next reader. */
+int cp_kbhit(void)
+{
+    struct pollfd p = { 0, POLLIN, 0 };
+    int r;
+    if (!have_termios) return 0;
+    set_input_raw(1);
+    if (pending_len) return 1;
+    do r = poll(&p, 1, 0); while (r < 0 && errno == EINTR);
+    return r > 0;
+}
+
+BOOL WINAPI WriteConsoleA(HANDLE h, const void *buf, DWORD len, LPDWORD written, void *reserved)
+{
+    int fd = out_fd(h);
+    (void)reserved;
+    if (fd < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    console_out(fd, buf, len); /* the console code page is UTF-8 */
+    if (written) *written = len;
+    return TRUE;
+}

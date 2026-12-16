@@ -1,0 +1,39 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] where: print Windows' messages for no match and bad options
+
+No match prints "INFO: Could not find files for the given pattern(s)."
+on stderr and returns 1; an unknown option prints Windows' error and usage
+hint and returns 2.
+---
+diff --git a/programs/where/main.c b/programs/where/main.c
+--- a/programs/where/main.c
++++ b/programs/where/main.c
+@@ -81,15 +81,15 @@
+             {
+             case 'Q': quiet_mode = TRUE; break;
+             default:
+-                FIXME("Unsupported option %s\n", wine_dbgstr_w(argv[i]));
+-                return 1;
++                fwprintf(stderr, L"ERROR: Invalid argument or option - '%ls'.\nType \"WHERE /?\" for usage help.\n", argv[i]);
++                return 2;
+ 
+             }
+         }
+         else if (argv[i][0] == '/')
+         {
+-            FIXME("Unsupported option %s\n", wine_dbgstr_w(argv[i]));
+-            return 1;
++            fwprintf(stderr, L"ERROR: Invalid argument or option - '%ls'.\nType \"WHERE /?\" for usage help.\n", argv[i]);
++            return 2;
+         }
+     }
+ 
+@@ -128,7 +128,7 @@
+     if (!found)
+     {
+         if (!quiet_mode)
+-            fputs("File not found\n", stderr);
++            fputs("INFO: Could not find files for the given pattern(s).\n", stderr);
+         return 1;
+     }
+ 

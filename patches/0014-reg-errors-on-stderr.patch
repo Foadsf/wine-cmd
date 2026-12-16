@@ -1,0 +1,67 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] reg: write errors to stderr in Windows' words
+
+Messages that start with "ERROR:" go to stderr, as Windows' reg.exe does,
+and a missing key or value is reported in Windows' words.
+---
+diff --git a/programs/reg/reg.c b/programs/reg/reg.c
+--- a/programs/reg/reg.c
++++ b/programs/reg/reg.c
+@@ -50,11 +50,14 @@
+     {REG_MULTI_SZ,            L"REG_MULTI_SZ"},
+ };
+ 
++/* Windows reg.exe writes its "ERROR: ..." messages to stderr */
++static DWORD output_handle = STD_OUTPUT_HANDLE;
++
+ void output_writeconsole(const WCHAR *str, DWORD wlen)
+ {
+     DWORD count;
+ 
+-    if (!WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), str, wlen, &count, NULL))
++    if (!WriteConsoleW(GetStdHandle(output_handle), str, wlen, &count, NULL))
+     {
+         DWORD len;
+         char  *msgA;
+@@ -66,7 +69,7 @@
+         msgA = malloc(len);
+ 
+         WideCharToMultiByte(GetOEMCP(), 0, str, wlen, msgA, len, NULL, NULL);
+-        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), msgA, len, &count, FALSE);
++        WriteFile(GetStdHandle(output_handle), msgA, len, &count, FALSE);
+         free(msgA);
+     }
+ }
+@@ -105,9 +108,11 @@
+ 
+     LoadStringW(GetModuleHandleW(NULL), id, fmt, len);
+ 
++    if (!wcsncmp(fmt, L"ERROR:", 6)) output_handle = STD_ERROR_HANDLE;
+     va_start(va_args, id);
+     output_formatstring(fmt, va_args);
+     va_end(va_args);
++    output_handle = STD_OUTPUT_HANDLE;
+ 
+     free(fmt);
+ }
+diff --git a/programs/reg/reg.rc b/programs/reg/reg.rc
+--- a/programs/reg/reg.rc
++++ b/programs/reg/reg.rc
+@@ -116,7 +116,7 @@
+     STRING_INVALID_KEY, "reg: Invalid registry key\n"
+     STRING_INVALID_CMDLINE, "reg: Invalid command line parameters\n"
+     STRING_NO_REMOTE, "reg: Unable to access remote machine\n"
+-    STRING_VALUE_NONEXIST, "reg: Unable to find the specified registry value\n"
++    STRING_VALUE_NONEXIST, "ERROR: The system was unable to find the specified registry key or value.\n"
+     STRING_UNSUPPORTED_TYPE, "reg: Unsupported registry data type [%1]\n"
+     STRING_MISSING_NUMBER, "reg: The option [/d] must be followed by a valid numeric value\n"
+     STRING_MISSING_HEXDATA, "reg: The option [/d] must be followed by a valid hexadecimal value\n"
+@@ -170,7 +170,7 @@
+ 
+     STRING_INVALID_SYSTEM_KEY, "reg: Invalid system key\n"
+     STRING_OVERWRITE_FILE, "The file '%1' already exists. Do you want to overwrite it?"
+-    STRING_KEY_NONEXIST, "reg: Unable to find the specified registry key\n"
++    STRING_KEY_NONEXIST, "ERROR: The system was unable to find the specified registry key or value.\n"
+     STRING_KEY_IMPORT_FAILED, "reg: Unable to import the registry key '%1'\n"
+ 
+     STRING_REG_VIEW_USAGE, "  /reg:32\n\

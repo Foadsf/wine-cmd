@@ -1,0 +1,59 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] xcopy: report missing sources and use Windows' wording
+
+A source that matches nothing prints "File not found" on stderr; xcopy
+returns 4 when the source folder or the single named file is missing, and 0
+for a wildcard that matches nothing in an existing folder, as on Windows.
+File counts and the copy-onto-itself error use Windows' texts.
+---
+diff --git a/programs/xcopy/xcopy.c b/programs/xcopy/xcopy.c
+--- a/programs/xcopy/xcopy.c
++++ b/programs/xcopy/xcopy.c
+@@ -1155,6 +1155,26 @@
+         HeapFree(GetProcessHeap(), 0, pos);
+     }
+ 
++    /* Nothing to copy: Windows says so, and fails when the source directory or the one file
++       named is missing (a pattern that matches nothing in an existing directory is not an error) */
++    if (rc == RC_OK && !filesCopied && !(flags & OPT_NOCOPY)) {
++        DWORD attr = GetFileAttributesW(suppliedsource);
++        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
++            WCHAR spec[MAX_PATH];
++            WIN32_FIND_DATAW fd;
++            HANDLE h;
++            lstrcpyW(spec, sourcestem);
++            lstrcatW(spec, sourcespec);
++            h = FindFirstFileW(spec, &fd);
++            if (h != INVALID_HANDLE_VALUE) FindClose(h);
++            else {
++                attr = GetFileAttributesW(sourcestem);
++                fwprintf(stderr, L"File not found - %ls\n", sourcespec);
++                if (attr == INVALID_FILE_ATTRIBUTES || !wcspbrk(sourcespec, L"*?")) rc = RC_INITERROR;
++            }
++        }
++    }
++
+     /* Finished - print trailer and exit */
+     if (flags & OPT_SIMULATE) {
+         XCOPY_wprintf(XCOPY_LoadMessage(STRING_SIMCOPY), filesCopied);
+diff --git a/programs/xcopy/xcopy.rc b/programs/xcopy/xcopy.rc
+--- a/programs/xcopy/xcopy.rc
++++ b/programs/xcopy/xcopy.rc
+@@ -29,8 +29,8 @@
+     STRING_INVPARMS, "Invalid number of parameters - Use xcopy /? for help\n"
+     STRING_INVPARM,  "Invalid parameter '%1' - Use xcopy /? for help\n"
+     STRING_PAUSE,    "Press <Enter> to begin copying\n"
+-    STRING_SIMCOPY,  "%1!d! file(s) would be copied\n"
+-    STRING_COPY,     "%1!d! file(s) copied\n"
++    STRING_SIMCOPY,  "%1!d! File(s)\n"
++    STRING_COPY,     "%1!d! File(s) copied\n"
+     STRING_QISDIR,   "Is '%1' a filename or directory\n\
+                      on the target?\n\
+                      (F - File, D - Directory)\n"
+@@ -79,5 +79,5 @@
+ \t\tIf no date is supplied, only copy if destination is older\n\
+ \t\tthan source.\n\n"
+ 
+-    STRING_NOCOPYTOSELF, "File cannot be copied onto itself.\n"
++    STRING_NOCOPYTOSELF, "File cannot be copied onto itself\n"
+ }

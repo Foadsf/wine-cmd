@@ -12,18 +12,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <fcntl.h>
 #include <wchar.h>
 #include <wctype.h>
 #include <windef.h>
 #include <winbase.h>
 #include <winnls.h>
 #include <winuser.h>
+#include <wincon.h>
 
 /* Helpers implemented in the POSIX view (native calling convention). */
 void *cp_file_open(const WCHAR *name, const WCHAR *mode, int is_pipe);
 WCHAR *cp_file_getws(WCHAR *buf, int n, void *f);
 int cp_file_eof(void *f);
 int cp_file_close(void *f);
+void *cp_file_std(unsigned int index);
+int cp_file_fd(void *f);
+char *cp_file_gets(char *buf, int n, void *f);
+size_t cp_file_read(void *buf, size_t size, size_t count, void *f);
+int cp_kbhit(void);
+int *cp_errno(void);
 const WCHAR *cp_system_message(DWORD id);
 WCHAR cp_upper(WCHAR c);
 WCHAR cp_lower(WCHAR c);
@@ -725,6 +733,269 @@ int __cdecl fclose(FILE *f)
 int __cdecl _pclose(FILE *f)
 {
     return cp_file_close(f);
+}
+
+/* ---------------------------------------------------------------- stdio for the applets
+ * find, findstr, xcopy, where, timeout, fc and reg read files and the standard streams through
+ * the port's FILE, and print with printf/wprintf. Output goes to the standard handles: to a
+ * console as text (WriteConsoleW), elsewhere in the console code page. Text mode turns "\n"
+ * into "\r\n" as msvcrt does; _setmode(fd, _O_BINARY) turns that off. */
+
+static int std_binary[3];
+
+FILE * __cdecl __acrt_iob_func(unsigned index)
+{
+    return (FILE *)cp_file_std(index);
+}
+
+int __cdecl _fileno(FILE *f)
+{
+    return cp_file_fd(f);
+}
+
+int __cdecl _setmode(int fd, int mode)
+{
+    int old;
+    if (fd < 0 || fd > 2) return _O_BINARY;
+    old = std_binary[fd] ? _O_BINARY : _O_TEXT;
+    std_binary[fd] = (mode & _O_BINARY) != 0;
+    return old;
+}
+
+static HANDLE stream_handle(FILE *f, int *fd)
+{
+    *fd = cp_file_fd(f);
+    if (*fd == 1) return GetStdHandle(STD_OUTPUT_HANDLE);
+    if (*fd == 2) return GetStdHandle(STD_ERROR_HANDLE);
+    return NULL;
+}
+
+/* Write wide characters, or (wide == 0) bytes kept in the low half of each character. */
+static int stream_write(FILE *f, const wchar_t *s, size_t n, int wide)
+{
+    int fd;
+    HANDLE h = stream_handle(f, &fd);
+    DWORD mode, done;
+    size_t i, k = 0;
+    wchar_t *t;
+
+    if (!h) return -1;
+    t = malloc((2 * n + 1) * sizeof(wchar_t));
+    for (i = 0; i < n; i++)
+    {
+        if (s[i] == '\n' && !std_binary[fd]) t[k++] = '\r';
+        t[k++] = s[i];
+    }
+    if (wide && GetConsoleMode(h, &mode))
+        WriteConsoleW(h, t, (DWORD)k, &done, NULL);
+    else if (wide)
+    {
+        int len = WideCharToMultiByte(GetConsoleOutputCP(), 0, t, (int)k, NULL, 0, NULL, NULL);
+        char *b = malloc(len + 1);
+        WideCharToMultiByte(GetConsoleOutputCP(), 0, t, (int)k, b, len, NULL, NULL);
+        WriteFile(h, b, len, &done, NULL);
+        free(b);
+    }
+    else
+    {
+        char *b = malloc(k + 1);
+        for (i = 0; i < k; i++) b[i] = (char)t[i];
+        WriteFile(h, b, (DWORD)k, &done, NULL);
+        free(b);
+    }
+    free(t);
+    return (int)n;
+}
+
+/* Run the printf engine into a buffer of the right size. */
+static wchar_t *format_alloc(const wchar_t *wfmt, const char *afmt, int wide, va_list valist, size_t *len)
+{
+    struct out o = { NULL, 0, 0 };
+    wchar_t *buf;
+    va_list ap;
+    va_copy(ap, valist);
+    engine(&o, wfmt, afmt, wide, &ap);
+    va_end(ap);
+    buf = malloc((o.len + 1) * sizeof(wchar_t));
+    o.buf = buf;
+    o.size = o.len + 1;
+    o.len = 0;
+    va_copy(ap, valist);
+    engine(&o, wfmt, afmt, wide, &ap);
+    va_end(ap);
+    buf[o.len] = 0;
+    *len = o.len;
+    return buf;
+}
+
+int __cdecl __stdio_common_vfwprintf(unsigned __int64 options, FILE *file, const wchar_t *format,
+                                     _locale_t locale, va_list valist)
+{
+    size_t len;
+    wchar_t *buf = format_alloc(format, NULL, 1, valist, &len);
+    int ret = stream_write(file, buf, len, 1);
+    (void)options; (void)locale;
+    free(buf);
+    return ret < 0 ? -1 : (int)len;
+}
+
+int __cdecl __stdio_common_vfprintf(unsigned __int64 options, FILE *file, const char *format,
+                                    _locale_t locale, va_list valist)
+{
+    size_t len;
+    wchar_t *buf = format_alloc(NULL, format, 0, valist, &len);
+    int ret = stream_write(file, buf, len, 0);
+    (void)options; (void)locale;
+    free(buf);
+    return ret < 0 ? -1 : (int)len;
+}
+
+int __cdecl fputs(const char *s, FILE *f)
+{
+    size_t i, n = strlen(s);
+    wchar_t *w = malloc((n + 1) * sizeof(wchar_t));
+    int ret;
+    for (i = 0; i < n; i++) w[i] = (unsigned char)s[i];
+    ret = stream_write(f, w, n, 0);
+    free(w);
+    return ret < 0 ? EOF : 0;
+}
+
+int __cdecl putc(int c, FILE *f)
+{
+    wchar_t w = (unsigned char)c;
+    return stream_write(f, &w, 1, 0) < 0 ? EOF : (c & 0xff);
+}
+
+char * __cdecl fgets(char *buf, int n, FILE *f)
+{
+    return cp_file_gets(buf, n, f);
+}
+
+size_t __cdecl fread(void *buf, size_t size, size_t count, FILE *f)
+{
+    return cp_file_read(buf, size, count, f);
+}
+
+int __cdecl _kbhit(void)
+{
+    return cp_kbhit();
+}
+
+int * __cdecl _errno(void)
+{
+    return cp_errno();
+}
+
+wchar_t * __cdecl wcstok(wchar_t *s, const wchar_t *delim, wchar_t **ctx)
+{
+    static wchar_t *last;
+    wchar_t **p = ctx ? ctx : &last, *start;
+    if (!s) s = *p;
+    if (!s) return NULL;
+    s += wcsspn(s, delim);
+    if (!*s) { *p = s; return NULL; }
+    start = s;
+    s += wcscspn(s, delim);
+    if (*s) *s++ = 0;
+    *p = s;
+    return start;
+}
+
+wchar_t * __cdecl _wgetenv(const wchar_t *name)
+{
+    /* Each variable's value stays valid, as msvcrt's environment copy does, until it changes. */
+    static struct { wchar_t *name, *value; } cache[64];
+    static unsigned int next;
+    DWORD n = GetEnvironmentVariableW(name, NULL, 0);
+    wchar_t *value;
+    unsigned int i;
+    if (!n) return NULL;
+    value = malloc(n * sizeof(wchar_t));
+    GetEnvironmentVariableW(name, value, n);
+    for (i = 0; i < ARRAY_SIZE(cache); i++)
+        if (cache[i].name && !_wcsicmp(cache[i].name, name))
+        {
+            if (!wcscmp(cache[i].value, value)) { free(value); return cache[i].value; }
+            break;
+        }
+    if (i == ARRAY_SIZE(cache)) { i = next++ % ARRAY_SIZE(cache); free(cache[i].name); cache[i].name = _wcsdup(name); }
+    /* The old value may still be in use: keep it (a few bytes per change). */
+    cache[i].value = value;
+    return value;
+}
+
+unsigned __int64 __cdecl _wcstoui64(const wchar_t *s, wchar_t **end, int base)
+{
+    int neg = 0, any = 0;
+    unsigned __int64 v = parse_unsigned(s, end, base, &neg, &any);
+    return neg ? 0 - v : v;
+}
+
+int __cdecl _memicmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *p = a, *q = b;
+    size_t i;
+    for (i = 0; i < n; i++)
+    {
+        int x = p[i], y = q[i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return x - y;
+    }
+    return 0;
+}
+
+LONG WINAPI CompareFileTime(const FILETIME *a, const FILETIME *b)
+{
+    ULONGLONG x = ((ULONGLONG)a->dwHighDateTime << 32) | a->dwLowDateTime;
+    ULONGLONG y = ((ULONGLONG)b->dwHighDateTime << 32) | b->dwLowDateTime;
+    return x < y ? -1 : x > y;
+}
+
+LPWSTR WINAPI StrStrIW(LPCWSTR haystack, LPCWSTR needle)
+{
+    size_t n;
+    if (!haystack || !needle) return NULL;
+    n = wcslen(needle);
+    for (; *haystack; haystack++)
+        if (!_wcsnicmp(haystack, needle, n)) return (LPWSTR)haystack;
+    return NULL;
+}
+
+/* dir + "\" + file, or file alone when it is absolute; "." and ".." folded as Windows does. */
+LPWSTR WINAPI PathCombineW(LPWSTR out, LPCWSTR dir, LPCWSTR file)
+{
+    wchar_t tmp[MAX_PATH * 2], *parts[MAX_PATH];
+    size_t n = 0, i, root = 0;
+    wchar_t *p, *ctx = NULL;
+    if (!out || (!dir && !file)) return NULL;
+    if (file && (file[0] == '\\' || (file[0] && file[1] == ':'))) wcscpy(tmp, file);
+    else
+    {
+        wcscpy(tmp, dir ? dir : L"");
+        if (file && *file)
+        {
+            if (*tmp && tmp[wcslen(tmp) - 1] != '\\') wcscat(tmp, L"\\");
+            wcscat(tmp, file);
+        }
+    }
+    out[0] = 0;
+    if (tmp[0] && tmp[1] == ':') { out[0] = tmp[0]; out[1] = ':'; out[2] = 0; root = 2; }
+    if (tmp[root] == '\\') wcscat(out, L"\\");
+    for (p = wcstok(tmp + root, L"\\", &ctx); p; p = wcstok(NULL, L"\\", &ctx))
+    {
+        if (!wcscmp(p, L".")) continue;
+        if (!wcscmp(p, L"..")) { if (n) n--; continue; }
+        parts[n++] = p;
+    }
+    for (i = 0; i < n; i++)
+    {
+        if (i) wcscat(out, L"\\");
+        wcscat(out, parts[i]);
+    }
+    if (!out[0]) wcscpy(out, L"\\");
+    return out;
 }
 
 int WINAPI lstrcmpW(LPCWSTR a, LPCWSTR b)

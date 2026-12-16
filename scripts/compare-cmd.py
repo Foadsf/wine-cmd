@@ -105,6 +105,9 @@ def normalise(data: bytes, work: str, cmd: str) -> list:
     pairs = [(work, b"<DIR>"), (short, b"<DIR>"), (cmd, b"<CMD>"),
              # the same paths without their drive, as %~p0 prints them
              (os.path.splitdrive(work)[1], b"<DIR>"), (os.path.splitdrive(short)[1], b"<DIR>")]
+    if os.name != "nt":  # the port shows /tmp/x as C:\tmp\x
+        dos = work.replace("/", "\\")
+        pairs[:0] = [("C:" + dos, b"<DIR>"), (dos, b"<DIR>")]
     for path, tag in pairs:
         if not path:
             continue

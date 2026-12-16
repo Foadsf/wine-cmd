@@ -60,7 +60,7 @@ else
 fi
 
 # Wine programs built into the same binary as applets (see port/src/applets.c).
-applets="start attrib"
+applets="start attrib find findstr xcopy where timeout fc reg"
 
 objs=""
 for f in "$src"/batch.c "$src"/builtins.c "$src"/directory.c "$src"/wcmdmain.c "$gen"/cmd_strings.c $port_win; do
@@ -73,18 +73,49 @@ for f in "$src"/batch.c "$src"/builtins.c "$src"/directory.c "$src"/wcmdmain.c "
 done
 for a in $applets; do
   adir=$prep/src/programs/$a
-  # shellcheck disable=SC2086
-  $CC $wflags -Dwmain=${a}_wmain -I"$adir" ${CFLAGS:-} -c "$adir/$a.c" -o "$obj/app_$a.o"
-  # shellcheck disable=SC2086
-  $CC $wflags -I"$adir" ${CFLAGS:-} -c "$gen/${a}_strings.c" -o "$obj/app_${a}_strings.o"
-  objs="$objs $obj/app_$a.o $obj/app_${a}_strings.o"
+  for f in "$adir"/*.c; do
+    o=$obj/app_${a}_$(basename "$f" .c).o
+    # shellcheck disable=SC2086
+    # stdio.h: Wine's build reaches it through its own headers; FILE and stderr are used unqualified.
+    $CC $wflags -include stdio.h -Dwmain=${a}_wmain -I"$adir" ${CFLAGS:-} -c "$f" -o "$o"
+    objs="$objs $o"
+  done
+  if [ -f "$gen/${a}_strings.c" ]; then
+    # shellcheck disable=SC2086
+    $CC $wflags -include stdio.h -I"$adir" ${CFLAGS:-} -c "$gen/${a}_strings.c" -o "$obj/app_${a}_strings.o"
+    objs="$objs $obj/app_${a}_strings.o"
+  fi
 done
+wine_objs=$objs
 for f in $port_posix "$port/src/debug.c"; do
   o=$obj/$(basename "$f" .c).o
   # shellcheck disable=SC2086
   $CC -O2 -D_GNU_SOURCE -DWINE_NO_LONG_TYPES -I$port/include -I$gen -I$inc -Wno-attributes -Wno-unknown-pragmas -fno-strict-aliasing ${CFLAGS:-} -c "$f" -o "$o"
   objs="$objs $o"
 done
+
+# On x86_64 Wine's headers make every C runtime function ms_abi (__cdecl): one that code
+# compiled against them takes from the host libc gets its arguments in the wrong registers
+# (toupper('E') saw garbage). cmdport_posix.h routes them all through the port; fail the build
+# if one slips past. Compiler-generated calls (memset for struct copies...) use the host ABI.
+NM=${NM:-nm}
+case "$target:$($CC -dumpmachine 2>/dev/null)" in
+  posix:x86_64*|posix:amd64*)
+    if command -v "$NM" >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      defined=$($NM -g --defined-only $objs 2>/dev/null | awk 'NF == 3 { print $3 }' | sed 's/^_//' | sort -u)
+      # shellcheck disable=SC2086
+      host=$($NM -u $wine_objs 2>/dev/null | awk 'NF && $NF !~ /:$/ { print $NF }' | sed 's/^_//' | sort -u |
+        grep -vxE '_*stack_chk_(fail|guard)|_*(memset|memcpy|memmove|bzero)|_*chkstk(_darwin)?|_*u?(div|mod)[dt]i3|GLOBAL_OFFSET_TABLE_|_*tls_get_addr|dyld_stub_binder' |
+        while read -r s; do echo "$defined" | grep -qx "$s" || echo "$s"; done)
+      if [ -n "$host" ]; then
+        echo "build: Wine code calls the host C library (ms_abi mismatch); map these in port/include/cmdport_posix.h:" $host >&2
+        exit 1
+      fi
+    else
+      echo "build: $NM not found, skipping the C runtime ABI check" >&2
+    fi ;;
+esac
 
 # shellcheck disable=SC2086
 $CC -o "$out" $objs $libs ${LDFLAGS:-}

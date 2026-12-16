@@ -23,13 +23,16 @@ fi
 rm -rf "$out"
 mkdir -p "$out/src/programs/cmd" "$out/gen"
 cp "$up"/programs/cmd/*.c "$up"/programs/cmd/*.h "$up"/programs/cmd/cmd.rc "$out/src/programs/cmd/"
-# Wine programs built into the same binary (port/src/applets.c): name and header with its ids.
-applets="start:resources.h attrib:attrib.h"
+# Wine programs built into the same binary (port/src/applets.c): name, and the header with the
+# ids of its .rc string table (empty: the program has no .rc).
+applets="start:resources.h attrib:attrib.h find:resources.h findstr:findstr.h xcopy:xcopy.h where: \
+  timeout:timeout.h fc: reg:resource.h"
 for a in $applets; do
   name=${a%%:*}
-  [ -f "$up/programs/$name/$name.c" ] || { echo "prepare: $up lacks programs/$name (rerun scripts/fetch-upstream.sh)" >&2; exit 1; }
+  [ -f "$up/programs/$name/Makefile.in" ] || { echo "prepare: $up lacks programs/$name (rerun scripts/fetch-upstream.sh)" >&2; exit 1; }
   mkdir -p "$out/src/programs/$name"
-  cp "$up/programs/$name"/*.c "$up/programs/$name"/*.h "$up/programs/$name/$name.rc" "$out/src/programs/$name/"
+  cp "$up/programs/$name"/*.c "$out/src/programs/$name/"
+  for f in "$up/programs/$name"/*.h "$up/programs/$name"/*.rc; do [ -e "$f" ] && cp "$f" "$out/src/programs/$name/"; done
 done
 
 for p in "$root"/patches/*.patch; do
@@ -49,6 +52,7 @@ done
 "$python" "$root/scripts/rc2c.py" "$out/src/programs/cmd/cmd.rc" "$out/gen/cmd_strings.c"
 for a in $applets; do
   name=${a%%:*}
+  [ -n "${a#*:}" ] || continue
   "$python" "$root/scripts/rc2c.py" --prefix "$name" --include "${a#*:}" \
     "$out/src/programs/$name/$name.rc" "$out/gen/${name}_strings.c"
 done

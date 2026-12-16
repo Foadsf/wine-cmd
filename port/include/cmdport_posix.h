@@ -20,6 +20,11 @@
 #define fclose      cmdport_fclose
 #define feof        cmdport_feof
 #define fgetws      cmdport_fgetws
+/* stdio the applets (find, findstr, reg...) use: never the host libc's, whose FILE differs */
+#define fgets       cmdport_fgets
+#define fputs       cmdport_fputs
+#define fread       cmdport_fread
+#define putc        cmdport_putc
 #define _pclose     cmdport_pclose
 #define _vsnwprintf cmdport__vsnwprintf
 #define sprintf     cmdport_sprintf
@@ -77,6 +82,22 @@
 #define strlen      cmdport_strlen
 #define strcpy      cmdport_strcpy
 #define strcmp      cmdport_strcmp
+#define strchr      cmdport_strchr
+#define strrchr     cmdport_strrchr
+#define strncmp     cmdport_strncmp
+#define strpbrk     cmdport_strpbrk
+#define strstr      cmdport_strstr
+/* ctype: Wine's prototypes are ms_abi on x86_64, so the host libc's must never be called */
+#define isalnum     cmdport_isalnum
+#define isalpha     cmdport_isalpha
+#define isdigit     cmdport_isdigit
+#define islower     cmdport_islower
+#define isprint     cmdport_isprint
+#define isspace     cmdport_isspace
+#define isupper     cmdport_isupper
+#define isxdigit    cmdport_isxdigit
+#define tolower     cmdport_tolower
+#define toupper     cmdport_toupper
 #define atoi        cmdport_atoi
 #define getenv      cmdport_getenv
 #define exit        cmdport_exit

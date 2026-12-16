@@ -383,7 +383,7 @@ BOOL WINAPI CreateProcessW(LPCWSTR app, LPWSTR cmdline, LPSECURITY_ATTRIBUTES ps
 /* The Wine programs built into this binary (port/src/applets.c). They appear as
  * "<system dir>\<name>.exe" (the directory of this binary, as GetSystemDirectoryW says) unless a
  * real file has that name. */
-const char *const cp_applet_names[] = { "start", "attrib", NULL };
+const char *const cp_applet_names[] = { "start", "attrib", "find", "findstr", "xcopy", "where", "timeout", "fc", "reg", NULL };
 
 const char *cp_applet(const WCHAR *path)
 {
@@ -394,7 +394,7 @@ const char *cp_applet(const WCHAR *path)
         const char *n = cp_applet_names[i];
         size_t k = 0;
         while (n[k] && cp_lower(base[k]) == (WCHAR)n[k]) k++;
-        if (n[k] || (base[k] && cp_wicmp(base + k, W(".exe")))) continue;
+        if (n[k] || cp_wicmp(base + k, W(".exe"))) continue;
         /* Only in this binary's directory, and only while no real file takes the name. */
         char *u = cp_unix_path(path), *slash = u ? strrchr(u, '/') : NULL;
         const char *selfslash = strrchr(self_exe, '/');
@@ -711,7 +711,8 @@ HINSTANCE WINAPI FindExecutableW(LPCWSTR file, LPCWSTR dir, LPWSTR result)
 {
     char *u = cp_unix_path(file);
     (void)dir;
-    if (u && cp_is_executable(u))
+    /* The applets have no file on disk, but are console programs cmd must wait for. */
+    if ((u && cp_is_executable(u)) || cp_applet(file))
     {
         size_t l = cp_wlen(file);
         memcpy(result, file, (l + 1) * sizeof(WCHAR));

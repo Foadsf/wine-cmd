@@ -1,0 +1,446 @@
+From: wine-cmd port <noreply@users.noreply.github.com>
+Subject: [PATCH] findstr: support regular expressions and Windows' options
+
+Patterns are regular expressions by default (. * ^ $ [class] [^class]
+\< \> and \x escapes), as on Windows; /L keeps literal search. Adds /B /E /X
+/V /N /M /S, accepts /P /O /OFF and /A:, expands wildcards and recurses with
+/S, prints file names when several files are searched, prints each matching
+line once, and reports a file it cannot open without stopping.
+---
+diff --git a/programs/findstr/main.c b/programs/findstr/main.c
+--- a/programs/findstr/main.c
++++ b/programs/findstr/main.c
+@@ -21,6 +21,7 @@
+ #include <stdio.h>
+ #include <io.h>
+ #include <fcntl.h>
++#include <ctype.h>
+ #include "findstr.h"
+ #include "wine/debug.h"
+ 
+@@ -47,40 +48,6 @@
+     return wprintf(msg_buffer);
+ }
+ 
+-static BOOL add_file(struct findstr_file **head, const WCHAR *path)
+-{
+-    struct findstr_file **ptr, *new_file;
+-
+-    ptr = head;
+-    while (*ptr)
+-        ptr = &((*ptr)->next);
+-
+-    new_file = calloc(1, sizeof(*new_file));
+-    if (!new_file)
+-    {
+-        WINE_ERR("Out of memory.\n");
+-        return FALSE;
+-    }
+-
+-    if (!path)
+-    {
+-        new_file->file = stdin;
+-        _setmode(_fileno(stdin), _O_BINARY);
+-    }
+-    else
+-    {
+-        new_file->file = _wfopen(path, L"rb");
+-        if (!new_file->file)
+-        {
+-            findstr_error_wprintf(STRING_CANNOT_OPEN, path);
+-            return FALSE;
+-        }
+-    }
+-
+-    *ptr = new_file;
+-    return TRUE;
+-}
+-
+ static inline char *strdupWA(const WCHAR *src)
+ {
+     char *dst = NULL;
+@@ -118,78 +85,207 @@
+     *ptr = new_string;
+ }
+ 
+-static BOOL match_substring(const char *str, const char *substr, BOOL case_sensitive)
++/* ------------------------------------------------------------------ matching
++ * Windows' FINDSTR syntax: literal strings (/L, /C:) or regular expressions (/R, the default for
++ * the plain search words) with . * ^ $ [class] [^class] [x-y] \x \< \>. A line matches when any
++ * search string matches; /B, /E and /X anchor the match; /V inverts it. Lines are matched
++ * without their line break. */
++
++static BOOL opt_begin, opt_end, opt_invert, opt_numbers, opt_names_only, opt_subdirs;
++
++static inline char fold(char c, BOOL case_sensitive)
++{
++    return case_sensitive ? c : (char)tolower((unsigned char)c);
++}
++
++static inline BOOL is_word(char c)
+ {
+-    if (case_sensitive) return !!strstr(str, substr);
++    return isalnum((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80;
++}
+ 
+-    while (*str)
++static BOOL match_literal(const char *str, const char *substr, BOOL case_sensitive)
++{
++    size_t n = strlen(substr), len = strlen(str), i, k;
++
++    if (opt_begin && opt_end && len != n) return FALSE;
++    for (i = 0; i + n <= len; i++)
+     {
+-        const char *p1 = str, *p2 = substr;
++        if (opt_begin && i) break;
++        if (opt_end && i + n != len) continue;
++        for (k = 0; k < n && fold(str[i + k], case_sensitive) == fold(substr[k], case_sensitive); k++) {}
++        if (k == n) return TRUE;
++    }
++    return FALSE;
++}
+ 
+-        while (*p1 && *p2 && tolower(*p1) == tolower(*p2))
++/* Length of the atom at re: ".", "[...]", "\x" or one character. */
++static size_t atom_length(const char *re)
++{
++    const char *p = re;
++    if (*p == '\\' && p[1]) return 2;
++    if (*p != '[') return 1;
++    p++;
++    if (*p == '^') p++;
++    if (*p == ']') p++;
++    while (*p && *p != ']') p++;
++    return *p ? (size_t)(p - re + 1) : 1; /* an unclosed "[" is a literal */
++}
++
++static BOOL atom_matches(const char *re, size_t len, char c, BOOL case_sensitive)
++{
++    if (!c) return FALSE;
++    if (len == 1) return *re == '.' || fold(c, case_sensitive) == fold(*re, case_sensitive);
++    if (*re == '\\') return fold(c, case_sensitive) == fold(re[1], case_sensitive);
++    {
++        const char *p = re + 1, *end = re + len - 1;
++        BOOL negate = FALSE, found = FALSE;
++        unsigned char lc = (unsigned char)tolower((unsigned char)c), uc = (unsigned char)toupper((unsigned char)c);
++        if (*p == '^') { negate = TRUE; p++; }
++        while (p < end)
+         {
+-            p1++;
+-            p2++;
++            unsigned char lo = (unsigned char)*p, hi = lo;
++            if (p + 2 < end && p[1] == '-') { hi = (unsigned char)p[2]; p += 3; }
++            else p++;
++            if (((unsigned char)c >= lo && (unsigned char)c <= hi) ||
++                (!case_sensitive && ((lc >= lo && lc <= hi) || (uc >= lo && uc <= hi))))
++                found = TRUE;
+         }
+-        if (!*p2) return TRUE;
+-        str++;
++        return found != negate;
+     }
+-    return FALSE;
+ }
+ 
+-static inline BOOL is_op(char c, const char *regexp, UINT pos)
++static BOOL match_here(const char *line, const char *str, const char *re, BOOL case_sensitive)
+ {
+-    if (!pos) return (*regexp == c);
+-    return (regexp[pos] == c && regexp[pos - 1] != '\\');
++    size_t len;
++
++    if (!*re) return !opt_end || !*str;
++    if (re[0] == '$' && !re[1]) return !*str;
++    if (re[0] == '\\' && re[1] == '<')
++        return (str == line || !is_word(str[-1])) && is_word(*str) && match_here(line, str, re + 2, case_sensitive);
++    if (re[0] == '\\' && re[1] == '>')
++        return str > line && is_word(str[-1]) && !is_word(*str) && match_here(line, str, re + 2, case_sensitive);
++    len = atom_length(re);
++    if (re[len] == '*')
++    {
++        do { if (match_here(line, str, re + len + 1, case_sensitive)) return TRUE; }
++        while (atom_matches(re, len, *str++, case_sensitive));
++        return FALSE;
++    }
++    return atom_matches(re, len, *str, case_sensitive) && match_here(line, str + 1, re + len, case_sensitive);
+ }
+ 
+-static inline BOOL match_char(char c1, char c2, BOOL case_sensitive)
++static BOOL match_regexp(const char *str, const char *re, BOOL case_sensitive)
+ {
+-    if (case_sensitive) return c1 == c2;
+-    return tolower(c1) == tolower(c2);
++    const char *s = str;
++
++    if (re[0] == '^') return match_here(str, str, re + 1, case_sensitive);
++    if (opt_begin) return match_here(str, str, re, case_sensitive);
++    do { if (match_here(str, s, re, case_sensitive)) return TRUE; } while (*s++);
++    return FALSE;
+ }
+ 
+-static BOOL match_star(char, const char *, const char *, UINT, BOOL);
++/* ------------------------------------------------------------------ files */
+ 
+-static BOOL match_here(const char *str, const char *regexp, UINT pos, BOOL case_sensitive)
++struct search
+ {
+-    if (regexp[pos] == '\\' && regexp[pos + 1]) pos++;
+-    if (!regexp[pos]) return TRUE;
+-    if (is_op('*', regexp, pos + 1)) return match_star(regexp[pos], str, regexp, pos + 2, case_sensitive);
+-    if (is_op('$', regexp, pos) && !regexp[pos + 1]) return (str[0] == '\n' || (str[0] == '\r' && str[1] == '\n'));
+-    if (*str && (is_op('.', regexp, pos) || match_char(*str, regexp[pos], case_sensitive)))
+-        return match_here(str + 1, regexp, pos + 1, case_sensitive);
+-    return FALSE;
++    struct findstr_string *strings;
++    BOOL case_sensitive, regular_expression, show_names;
++    int ret;
++};
++
++static void output_line(const struct search *se, const WCHAR *name, unsigned int number, const char *line)
++{
++    if (se->show_names) printf("%ls:", name);
++    if (opt_numbers) printf("%u:", number);
++    printf("%s\r\n", line);
+ }
+ 
+-static BOOL match_star(char c, const char *str, const char *regexp, UINT pos, BOOL case_sensitive)
++static void search_file(struct search *se, FILE *file, const WCHAR *name)
+ {
+-    do { if (match_here(str, regexp, pos, case_sensitive)) return TRUE; }
+-    while (*str && (match_char(*str++, c, case_sensitive) || c == '.'));
+-    return FALSE;
++    char line[MAXSTRING];
++    unsigned int number = 0;
++
++    while (fgets(line, ARRAY_SIZE(line), file))
++    {
++        struct findstr_string *s;
++        size_t len = strlen(line);
++        BOOL match = FALSE;
++
++        number++;
++        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
++        for (s = se->strings; s && !match; s = s->next)
++            match = se->regular_expression ? match_regexp(line, s->string, se->case_sensitive)
++                                           : match_literal(line, s->string, se->case_sensitive);
++        if (match == opt_invert) continue;
++        se->ret = 0;
++        if (opt_names_only)
++        {
++            printf("%ls\r\n", name);
++            return;
++        }
++        output_line(se, name, number, line);
++    }
+ }
+ 
+-static BOOL match_regexp(const char *str, const char *regexp, BOOL case_sensitive)
++static void search_path(struct search *se, const WCHAR *path)
+ {
+-    if (strstr(regexp, "[")) FIXME("character ranges (i.e. [abc], [^a-z]) are not supported\n");
+-    if ((strstr(regexp, "\\<") && strstr(regexp, "\\<") != regexp) || strstr(regexp, "\\>"))
+-        FIXME("word position (i.e. \\< and \\>) not supported\n");
++    FILE *file = _wfopen(path, L"rb");
++    if (!file)
++    {
++        findstr_error_wprintf(STRING_CANNOT_OPEN, path);
++        return;
++    }
++    search_file(se, file, path);
++    fclose(file);
++}
+ 
+-    if (regexp[0] == '\\' && regexp[1] == '<') return match_here(str, regexp, 2, case_sensitive);
++/* A file argument: a name, a wildcard pattern, and with /S the same in every subdirectory. */
++static BOOL search_spec(struct search *se, const WCHAR *dir, const WCHAR *pattern)
++{
++    WIN32_FIND_DATAW fd;
++    WCHAR spec[MAX_PATH], path[MAX_PATH];
++    HANDLE h;
++    BOOL any = FALSE;
+ 
+-    if (regexp[0] == '^') return match_here(str, regexp, 1, case_sensitive);
+-    do { if (match_here(str, regexp, 0, case_sensitive)) return TRUE; } while (*str++);
+-    return FALSE;
++    swprintf(spec, ARRAY_SIZE(spec), L"%s%s", dir, pattern);
++    h = FindFirstFileW(spec, &fd);
++    if (h != INVALID_HANDLE_VALUE)
++    {
++        do
++        {
++            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
++            swprintf(path, ARRAY_SIZE(path), L"%s%s", dir, fd.cFileName);
++            search_path(se, path);
++            any = TRUE;
++        } while (FindNextFileW(h, &fd));
++        FindClose(h);
++    }
++    if (opt_subdirs)
++    {
++        swprintf(spec, ARRAY_SIZE(spec), L"%s*", dir);
++        h = FindFirstFileW(spec, &fd);
++        if (h != INVALID_HANDLE_VALUE)
++        {
++            do
++            {
++                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !wcscmp(fd.cFileName, L".") ||
++                    !wcscmp(fd.cFileName, L"..")) continue;
++                swprintf(path, ARRAY_SIZE(path), L"%s%s\\", dir, fd.cFileName);
++                any |= search_spec(se, path, pattern);
++            } while (FindNextFileW(h, &fd));
++            FindClose(h);
++        }
++    }
++    return any;
+ }
+ 
+ int __cdecl wmain(int argc, WCHAR *argv[])
+ {
+     struct findstr_string *string_head = NULL, *current_string, *next_string;
+-    struct findstr_file *file_head = NULL, *current_file, *next_file;
+-    char line[MAXSTRING];
+-    WCHAR *string, *ptr, *buffer;
+-    BOOL has_string = FALSE, has_file = FALSE, case_sensitive = TRUE, regular_expression = TRUE;
+-    int ret = 1, i, j;
++    struct search se = { NULL, TRUE, TRUE, FALSE, 1 };
++    WCHAR *string, *ptr, *buffer, **files;
++    BOOL has_string = FALSE;
++    int i, j, nfiles = 0, ret;
+ 
+     for (i = 0; i < argc; i++)
+         WINE_TRACE("%s ", wine_dbgstr_w(argv[i]));
+@@ -201,6 +297,7 @@
+         return 2;
+     }
+ 
++    files = calloc(argc, sizeof(*files));
+     for (i = 1; i < argc; i++)
+     {
+         if (argv[i][0] == '/')
+@@ -208,7 +305,8 @@
+             if (argv[i][1] == '\0')
+             {
+                 findstr_error_wprintf(STRING_BAD_COMMAND_LINE);
+-                return 2;
++                ret = 2;
++                goto done;
+             }
+ 
+             j = 1;
+@@ -237,17 +335,22 @@
+                         has_string = TRUE;
+                     }
+                     break;
+-                case 'I':
+-                case 'i':
+-                    case_sensitive = FALSE;
+-                    break;
+-                case 'L':
+-                case 'l':
+-                    regular_expression = FALSE;
++                case 'I': case 'i': se.case_sensitive = FALSE; break;
++                case 'L': case 'l': se.regular_expression = FALSE; break;
++                case 'R': case 'r': se.regular_expression = TRUE; break;
++                case 'B': case 'b': opt_begin = TRUE; break;
++                case 'E': case 'e': opt_end = TRUE; break;
++                case 'X': case 'x': opt_begin = opt_end = TRUE; break;
++                case 'V': case 'v': opt_invert = TRUE; break;
++                case 'N': case 'n': opt_numbers = TRUE; break;
++                case 'M': case 'm': opt_names_only = TRUE; break;
++                case 'S': case 's': opt_subdirs = TRUE; break;
++                case 'P': case 'p': break; /* skip files with non-printable characters: not done */
++                case 'O': case 'o': /* /O offsets and /OFF[LINE]: accepted, not shown */
++                    if (!_wcsnicmp(argv[i] + j, L"off", 3)) j = wcslen(argv[i]) - 1;
+                     break;
+-                case 'R':
+-                case 'r':
+-                    regular_expression = TRUE;
++                case 'A': case 'a': /* /A:color: output is not coloured */
++                    if (argv[i][j + 1] == ':') j = wcslen(argv[i]) - 1;
+                     break;
+                 default:
+                     findstr_error_wprintf(STRING_IGNORED, argv[i][j]);
+@@ -269,11 +372,7 @@
+                 add_string(&string_head, string);
+         }
+         else
+-        {
+-            if (!add_file(&file_head, argv[i]))
+-                goto done;
+-            has_file = TRUE;
+-        }
++            files[nfiles++] = argv[i];
+     }
+ 
+     if (!has_string)
+@@ -283,49 +382,37 @@
+         goto done;
+     }
+ 
+-    if (!has_file)
+-        add_file(&file_head, NULL);
+-
++    se.strings = string_head;
+     _setmode(_fileno(stdout), _O_BINARY);
+ 
+-    current_file = file_head;
+-    while (current_file)
++    if (!nfiles)
++    {
++        _setmode(_fileno(stdin), _O_BINARY);
++        search_file(&se, stdin, L"");
++    }
++    else
+     {
+-        while (fgets(line, ARRAY_SIZE(line), current_file->file))
++        /* Windows names the file before each line once more than one file can be searched. */
++        se.show_names = nfiles > 1 || opt_subdirs;
++        for (i = 0; i < nfiles && !se.show_names; i++) se.show_names = wcspbrk(files[i], L"*?") != NULL;
++        for (i = 0; i < nfiles; i++)
+         {
+-            current_string = string_head;
+-            while (current_string)
++            if (!wcspbrk(files[i], L"*?") && !opt_subdirs)
++                search_path(&se, files[i]);
++            else
+             {
+-                BOOL match;
+-
+-                if (regular_expression)
+-                    match = match_regexp(line, current_string->string, case_sensitive);
+-                else
+-                    match = match_substring(line, current_string->string, case_sensitive);
+-                if (match)
+-                {
+-                    printf("%s",line);
+-                    if (current_file->file == stdin && line[0] && line[strlen(line) - 1] != '\n')
+-                        printf("\r\n");
+-                    ret = 0;
+-                }
+-                current_string = current_string->next;
++                WCHAR dir[MAX_PATH], *base = files[i], *p;
++                for (p = files[i]; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') base = p + 1;
++                lstrcpynW(dir, files[i], base - files[i] + 1);
++                if (!search_spec(&se, dir, base))
++                    findstr_error_wprintf(STRING_CANNOT_OPEN, files[i]);
+             }
+         }
+-        current_file = current_file->next;
+     }
++    ret = se.ret;
+ 
+ done:
+-    current_file = file_head;
+-    while (current_file)
+-    {
+-        next_file = current_file->next;
+-        if (current_file->file != stdin)
+-            fclose(current_file->file);
+-        free(current_file);
+-        current_file = next_file;
+-    }
+-
++    free(files);
+     current_string = string_head;
+     while (current_string)
+     {

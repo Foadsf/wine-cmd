@@ -18,7 +18,8 @@ fi
 git -C "$dir" config core.autocrlf false
 git -C "$dir" config core.eol lf
 git -C "$dir" sparse-checkout set --no-cone \
-  /COPYING.LIB /include/ /programs/cmd/ /programs/start/ /programs/attrib/
+  /COPYING.LIB /include/ /programs/cmd/ /programs/start/ /programs/attrib/ \
+  /programs/find/ /programs/findstr/ /programs/xcopy/ /programs/where/ /programs/timeout/ /programs/fc/ /programs/reg/
 if [ "$want" = latest ]; then
   git -C "$dir" fetch --filter=blob:none origin master
   want=$(git -C "$dir" rev-parse FETCH_HEAD)
