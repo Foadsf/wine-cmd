@@ -8,7 +8,27 @@ hint and returns 2.
 diff --git a/programs/where/main.c b/programs/where/main.c
 --- a/programs/where/main.c
 +++ b/programs/where/main.c
-@@ -81,15 +81,15 @@
+@@ -68,6 +68,19 @@
+     }
+ }
+ 
++/* The next token of *ctx, as wcstok(NULL, delims, ctx) in the UCRT; the 3-argument wcstok is
++ * missing from msvcrt.dll (MINGW32 builds). */
++static WCHAR *next_token(WCHAR **ctx, const WCHAR *delims)
++{
++    WCHAR *start = *ctx + wcsspn(*ctx, delims), *end;
++
++    if (!*start) { *ctx = start; return NULL; }
++    end = start + wcscspn(start, delims);
++    *ctx = *end ? end + 1 : end;
++    *end = 0;
++    return start;
++}
++
+ int __cdecl wmain(int argc, WCHAR *argv[])
+ {
+     WCHAR *pattern, *colon, *search_paths, *search_path, *next_search_path;
+@@ -81,15 +94,15 @@
              {
              case 'Q': quiet_mode = TRUE; break;
              default:
@@ -28,7 +48,15 @@ diff --git a/programs/where/main.c b/programs/where/main.c
          }
      }
  
-@@ -128,7 +128,7 @@
+@@ -121,14 +134,14 @@
+         }
+ 
+         next_search_path = wcsdup(search_paths);
+-        while ((search_path = wcstok(NULL, L";", &next_search_path)))
++        while ((search_path = next_token(&next_search_path, L";")))
+             search(search_path, pattern);
+     }
+ 
      if (!found)
      {
          if (!quiet_mode)

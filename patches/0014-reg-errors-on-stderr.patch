@@ -32,7 +32,22 @@ diff --git a/programs/reg/reg.c b/programs/reg/reg.c
          free(msgA);
      }
  }
-@@ -105,9 +108,11 @@
+@@ -75,9 +78,13 @@
+ {
+     WCHAR *str;
+     DWORD len;
++    va_list args;
+ 
++    /* a local copy: &va_args of a parameter is not a va_list * where va_list is an array (s390x) */
++    va_copy(args, va_args);
+     len = FormatMessageW(FORMAT_MESSAGE_FROM_STRING|FORMAT_MESSAGE_ALLOCATE_BUFFER,
+-                         fmt, 0, 0, (WCHAR *)&str, 0, &va_args);
++                         fmt, 0, 0, (WCHAR *)&str, 0, &args);
++    va_end(args);
+     if (len == 0 && GetLastError() != ERROR_NO_WORK_DONE)
+     {
+         WINE_FIXME("Could not format string: le=%lu, fmt=%s\n", GetLastError(), wine_dbgstr_w(fmt));
+@@ -105,9 +112,11 @@
  
      LoadStringW(GetModuleHandleW(NULL), id, fmt, len);
  

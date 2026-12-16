@@ -59,7 +59,7 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
  static inline char *strdupWA(const WCHAR *src)
  {
      char *dst = NULL;
-@@ -118,78 +85,207 @@
+@@ -118,78 +85,220 @@
      *ptr = new_string;
  }
  
@@ -292,6 +292,19 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
 +        }
 +    }
 +    return any;
++}
++
++/* The next token of *ctx, as wcstok(NULL, delims, ctx) in the UCRT; the 3-argument wcstok is
++ * missing from msvcrt.dll (MINGW32 builds). */
++static WCHAR *next_token(WCHAR **ctx, const WCHAR *delims)
++{
++    WCHAR *start = *ctx + wcsspn(*ctx, delims), *end;
++
++    if (!*start) { *ctx = start; return NULL; }
++    end = start + wcscspn(start, delims);
++    *ctx = *end ? end + 1 : end;
++    *end = 0;
++    return start;
  }
  
  int __cdecl wmain(int argc, WCHAR *argv[])
@@ -309,7 +322,7 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
  
      for (i = 0; i < argc; i++)
          WINE_TRACE("%s ", wine_dbgstr_w(argv[i]));
-@@ -201,6 +297,7 @@
+@@ -201,6 +310,7 @@
          return 2;
      }
  
@@ -317,7 +330,7 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
      for (i = 1; i < argc; i++)
      {
          if (argv[i][0] == '/')
-@@ -208,7 +305,8 @@
+@@ -208,7 +318,8 @@
              if (argv[i][1] == '\0')
              {
                  findstr_error_wprintf(STRING_BAD_COMMAND_LINE);
@@ -327,7 +340,7 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
              }
  
              j = 1;
-@@ -237,17 +335,22 @@
+@@ -237,17 +348,22 @@
                          has_string = TRUE;
                      }
                      break;
@@ -360,7 +373,20 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
                      break;
                  default:
                      findstr_error_wprintf(STRING_IGNORED, argv[i][j]);
-@@ -269,11 +372,7 @@
+@@ -259,21 +375,18 @@
+         }
+         else if (!has_string)
+         {
+-            string = wcstok(argv[i], L" ", &buffer);
++            buffer = argv[i];
++            string = next_token(&buffer, L" ");
+             if (string)
+             {
+                 add_string(&string_head, string);
+                 has_string = TRUE;
+             }
+-            while ((string = wcstok(NULL, L" ", &buffer)))
++            while ((string = next_token(&buffer, L" ")))
                  add_string(&string_head, string);
          }
          else
@@ -373,7 +399,7 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
      }
  
      if (!has_string)
-@@ -283,49 +382,37 @@
+@@ -283,49 +396,37 @@
          goto done;
      }
  
@@ -386,13 +412,13 @@ diff --git a/programs/findstr/main.c b/programs/findstr/main.c
 -    current_file = file_head;
 -    while (current_file)
 +    if (!nfiles)
-+    {
+     {
+-        while (fgets(line, ARRAY_SIZE(line), current_file->file))
 +        _setmode(_fileno(stdin), _O_BINARY);
 +        search_file(&se, stdin, L"");
 +    }
 +    else
-     {
--        while (fgets(line, ARRAY_SIZE(line), current_file->file))
++    {
 +        /* Windows names the file before each line once more than one file can be searched. */
 +        se.show_names = nfiles > 1 || opt_subdirs;
 +        for (i = 0; i < nfiles && !se.show_names; i++) se.show_names = wcspbrk(files[i], L"*?") != NULL;
